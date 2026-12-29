@@ -1,0 +1,138 @@
+"""Git operations. Preserve work whenever identity or evidence is uncertain."""
+import hashlib
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .project import git, require
+
+
+def common(root):
+    return (root / git(root, "rev-parse", "--git-common-dir")).resolve()
+
+
+def branches(root):
+    refs = git(root, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin")
+    return {r.removeprefix("refs/heads/").removeprefix("refs/remotes/origin/")
+            for r in refs.splitlines()}
+
+
+def worktrees(root):
+    result = {}
+    for record in git(root, "worktree", "list", "--porcelain", "-z").split("\0\0"):
+        fields = dict(line.split(" ", 1) for line in record.split("\0") if " " in line)
+        if "branch" in fields:
+            result[fields["branch"].removeprefix("refs/heads/")] = Path(fields["worktree"])
+    return result
+
+
+def check_identity(root, task):
+    path = Path(task["path"])
+    branch = task["branch"]
+    require(worktrees(root).get(branch) == path and common(path) == common(root)
+            and git(path, "branch", "--show-current") == branch,
+            f"Workspace identity changed. Preserve {path}")
+    return path
+
+
+def prepare(root, cfg, ticket, resume, prior):
+    branch = ticket.branch
+    base = "refs/heads/" + cfg["base"]
+    if cfg["provider"] == "github":
+        base = "refs/remotes/origin/" + cfg["base"]
+    base_sha = git(root, "rev-parse", "--verify", base)
+    path = common(root) / "domestique" / "trees" / branch.split("/")[1]
+    registered = worktrees(root).get(branch)
+    if resume:
+        require(prior and prior["branch"] == branch and Path(prior["path"]) == path,
+                "No matching Domestique workspace record. Inspect existing work first")
+        if registered:
+            check_identity(root, prior)
+        else:
+            require(not path.exists() and prior["phase"] == "published"
+                    and git(root, "rev-parse", "refs/heads/" + branch) == prior["sha"],
+                    "Cannot safely reconstruct workspace")
+            git(root, "worktree", "add", str(path), branch)
+    else:
+        require(not registered and branch not in branches(root) and not path.exists(),
+                "Existing work detected. Inspect before resuming")
+        git(root, "worktree", "add", "-b", branch, str(path), base_sha)
+    return {"key": ticket.key, "number": ticket.number, "branch": branch,
+            "path": str(path), "phase": "working", "created": not resume,
+            "base": prior["base"] if resume else base_sha,
+            "start": git(path, "rev-parse", "HEAD")}
+
+
+def fingerprint(path):
+    """Bind evidence to HEAD, index, tracked edits and all nonignored new files."""
+    digest = hashlib.sha256()
+    for args in (("rev-parse", "HEAD"), ("ls-files", "--stage", "-z"),
+                 ("diff", "--binary", "--no-ext-diff", "HEAD", "--")):
+        digest.update(git(path, *args).encode("utf-8", "surrogateescape"))
+    for name in git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        if name:
+            item = path / name
+            digest.update(os.fsencode(name) + b"\0")
+            digest.update(str(item.lstat().st_mode).encode())
+            digest.update(os.fsencode(os.readlink(item)) if item.is_symlink() else item.read_bytes())
+    return digest.hexdigest()
+
+
+def verify(path, task, checks):
+    task["phase"] = "working"
+    before = fingerprint(path)
+    results = []
+    for args in checks:
+        with tempfile.TemporaryFile() as log:
+            try:
+                code = subprocess.run(args, cwd=path, stdin=subprocess.DEVNULL, stdout=log,
+                                      stderr=subprocess.STDOUT, timeout=900).returncode
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return {"passed": False, "checks": results, "failure": str(exc)}
+            results.append({"command": args, "returncode": code})
+            if code:
+                log.seek(max(0, log.tell() - 1600))
+                return {"passed": False, "checks": results,
+                        "failure": log.read().decode(errors="replace")}
+    require(before == fingerprint(path), "Checks changed files. Inspect and rerun verification")
+    task.update(phase="verified", fingerprint=before, results=results)
+    return {"passed": True, "checks": results}
+
+
+def remote_sha(root, branch):
+    refs = git(root, "ls-remote", "--heads", "origin", "refs/heads/" + branch)
+    return refs.split()[0] if refs else ""
+
+
+def commit(path, task, title):
+    require(not git(path, "diff", "--name-only") and
+            not git(path, "ls-files", "--others", "--exclude-standard"),
+            "Inspect unstaged and untracked files before draft delivery")
+    require(git(path, "rev-parse", "HEAD") == task["start"], "Unexpected commit during work")
+    tree = git(path, "write-tree")
+    if git(path, "diff", "--cached", "--name-only"):
+        git(path, "diff", "--cached", "--check")
+        git(path, "commit", "-m", title)
+    sha = git(path, "rev-parse", "HEAD")
+    require(sha != task["base"] and git(path, "rev-parse", "HEAD^{tree}") == tree
+            and not git(path, "status", "--porcelain"), "No change or unverified commit")
+    return sha
+
+
+def cleanup(root, task, provider):
+    path = check_identity(root, task)
+    branch, sha = task["branch"], task["sha"]
+    if not task["created"]:
+        return f"Retained resumed worktree {path}"
+    pr = provider.lookup(branch)
+    require(pr and pr["head"]["sha"] == sha and pr["html_url"] == task["url"]
+            and remote_sha(root, branch) == sha, "Published state changed")
+    require(git(path, "rev-parse", "HEAD") == sha == git(root, "rev-parse", "refs/heads/" + branch),
+            "Local revision changed")
+    require(not git(path, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"),
+            "Workspace contains tracked, untracked or ignored changes")
+    git(root, "worktree", "remove", str(path))
+    require(branch not in worktrees(root) and git(root, "rev-parse", "refs/heads/" + branch) == sha,
+            "Check worktree registration and branch")
+    return f"Released. To check out: git switch {branch}"

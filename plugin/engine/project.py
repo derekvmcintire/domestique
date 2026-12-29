@@ -1,0 +1,145 @@
+"""Discover repository conventions without executing project code."""
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+CONFIG = ".workflow/config.json"
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def command(cwd, *args, timeout=90):
+    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+                            stdin=subprocess.DEVNULL)
+    if result.returncode:
+        raise ValueError(f"{args[0]} {args[1]} failed: {result.stderr.strip()[-600:]}")
+    return result.stdout.rstrip("\n")
+
+
+def git(root, *args):
+    return command(root, "git", *args)
+
+
+def optional(root, *args):
+    try:
+        return git(root, *args)
+    except ValueError:
+        return ""
+
+
+def identity(url):
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                         r"([\w.-]+/[\w.-]+?)(?:\.git)?/?", url, re.I)
+    return match[1] if match else ""
+
+
+def discover(root):
+    remote = identity(optional(root, "remote", "get-url", "origin"))
+    base = optional(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    base = base.removeprefix("origin/") or optional(root, "branch", "--show-current")
+    docs = sorted(str(p.relative_to(root)) for p in root.glob("docs/*.md"))
+    files = [p for p in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md")
+             if (root / p).is_file()] + docs
+    backlog = next((p for p in docs if "backlog" in p.lower()), "")
+    checks = []
+    if (root / "package.json").is_file():
+        scripts = json.loads((root / "package.json").read_text()).get("scripts", {})
+        tool = next((name for name, lock in (("pnpm", "pnpm-lock.yaml"), ("yarn", "yarn.lock"))
+                     if (root / lock).exists()), "npm")
+        checks = [[tool, "run", key] for key in ("test", "typecheck", "lint", "build")
+                  if key in scripts]
+    elif (root / "tests").is_dir() and list((root / "tests").glob("test*.py")):
+        checks = [["python3", "-m", "unittest", "discover", "-s", "tests"]]
+    return {"documents": files, "ci": [str(p.relative_to(root)) for p in
+                                       root.glob(".github/workflows/*")],
+            "manifests": [p for p in ("package.json", "pyproject.toml", "pom.xml",
+                                      "Cargo.toml", "go.mod", "Makefile", "build.gradle")
+                          if (root / p).exists()],
+            "existing": json.loads((root / CONFIG).read_text()) if (root / CONFIG).is_file() else None,
+            "suggested": {"schema": 1, "provider": "github" if remote else "markdown",
+                          "repository": remote, "base": base, "backlog": backlog,
+                          "documents": [p for p in files if p in ("AGENTS.md", "CLAUDE.md")
+                                        or "standards" in p],
+                          "manual_labels": ["manual", "live-verification"],
+                          "blocked_labels": ["blocked", "in progress"], "checks": checks,
+                          "allow_drafts": False}}
+
+
+def validate(root, cfg):
+    require(isinstance(cfg, dict), "Configuration must be an object")
+    fields = set("schema provider repository base backlog documents manual_labels "
+                 "blocked_labels checks allow_drafts".split())
+    require(set(cfg) == fields, f"Missing or unknown keys: {sorted(fields ^ set(cfg))}")
+    require(type(cfg["schema"]) is int and cfg["schema"] == 1, "Unsupported config schema")
+    require(cfg["provider"] in ("github", "markdown"), "Use github or markdown")
+    require(type(cfg["allow_drafts"]) is bool, "allow_drafts must be boolean")
+    for key in ("repository", "base", "backlog"):
+        require(isinstance(cfg[key], str), f"{key} must be a string")
+    require(cfg["base"] and not cfg["base"].startswith("-"), "Expected a base branch")
+    git(root, "check-ref-format", "refs/heads/" + cfg["base"])
+    if cfg["provider"] == "github":
+        require(re.fullmatch(r"[\w.-]+/[\w.-]+", cfg["repository"]), "Use owner/repo")
+        for flags in ([], ["--push"]):
+            urls = git(root, "remote", "get-url", *flags, "--all", "origin").splitlines()
+            require(len(urls) == 1 and identity(urls[0]).lower() == cfg["repository"].lower(),
+                    "Expected one origin matching repository for fetch and push")
+    else:
+        require(cfg["backlog"] and not cfg["allow_drafts"], "Markdown needs a backlog and local delivery")
+    for key in ("documents", "manual_labels", "blocked_labels"):
+        require(isinstance(cfg[key], list) and all(isinstance(v, str) and v.strip()
+                                                    for v in cfg[key]), f"Invalid {key}")
+    for path in cfg["documents"] + ([cfg["backlog"]] if cfg["backlog"] else []):
+        file = root / path
+        require(not Path(path).is_absolute() and file.resolve().is_relative_to(root.resolve())
+                and file.is_file(), f"Missing or external file: {path}")
+    checks = cfg["checks"]
+    require(isinstance(checks, list) and checks and all(
+        isinstance(c, list) and c and all(isinstance(x, str) and x for x in c)
+        for c in checks), "Provide checks as a nonempty array of argument arrays")
+    return cfg
+
+
+def read_config(root):
+    path = root / CONFIG
+    require(path.is_file(), "Run setup-workflow first")
+    return validate(root, json.loads(path.read_text()))
+
+
+def save(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as stream:
+        json.dump(data, stream, indent=2)
+        stream.write("\n")
+    Path(stream.name).replace(path)
+
+
+def configure(root, proposal, replace):
+    cfg = validate(root, json.loads(proposal.read_text()))
+    path = root / CONFIG
+    require(path.resolve().is_relative_to(root.resolve()) and not path.is_symlink(),
+            "Refusing external configuration path")
+    if path.exists():
+        if json.loads(path.read_text()) == cfg:
+            return "unchanged"
+        require(replace, "Existing config differs. Inspect the diff before --replace")
+    save(path, cfg)
+    return "configured"
+
+
+def doctor(root, cfg):
+    tools = {c[0] for c in cfg["checks"]} | {"git"}
+    if cfg["provider"] == "github":
+        tools.add("gh")
+    missing = sorted(t for t in tools if not (shutil.which(t) if "/" not in t else (root / t).is_file()))
+    require(not missing, f"Missing executables: {missing}")
+    if cfg["provider"] == "github":
+        command(root, "gh", "auth", "status", "--hostname", "github.com")
+    else:
+        git(root, "rev-parse", "--verify", "refs/heads/" + cfg["base"])
+    return {"tools": sorted(tools), "configured_checks": len(cfg["checks"])}

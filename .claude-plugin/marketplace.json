@@ -1,0 +1,13 @@
+{
+  "name": "domestique-tools",
+  "owner": {
+    "name": "Derek McIntire"
+  },
+  "plugins": [
+    {
+      "name": "domestique",
+      "source": "./plugin",
+      "description": "Select eligible tickets, implement and verify changes in isolated worktrees, and optionally publish draft pull requests."
+    }
+  ]
+}

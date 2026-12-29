@@ -1,0 +1,95 @@
+"""Domestique CLI. Run from a Git project, using the installed script's full path."""
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from engine import VERSION
+from engine.project import configure, discover, doctor, git, read_config, require
+from engine.queue import KEY
+from engine.run import Run
+
+
+def parser():
+    p = argparse.ArgumentParser(allow_abbrev=False)
+    p.add_argument("--version", action="version", version=VERSION)
+    sub = p.add_subparsers(dest="action", required=True)
+    sub.add_parser("discover")
+    setup = sub.add_parser("configure", allow_abbrev=False)
+    setup.add_argument("proposal", type=Path)
+    setup.add_argument("--replace", action="store_true")
+    sub.add_parser("doctor")
+    start = sub.add_parser("start", allow_abbrev=False)
+    start.add_argument("ids", nargs="*")
+    selection = start.add_mutually_exclusive_group()
+    selection.add_argument("--count", type=int)
+    selection.add_argument("--until-blocked", action="store_true")
+    selection.add_argument("--next", action="store_true")
+    mode = start.add_mutually_exclusive_group()
+    mode.add_argument("--draft", action="store_true")
+    mode.add_argument("--plan", action="store_true")
+    reuse = start.add_mutually_exclusive_group()
+    reuse.add_argument("--resume", action="store_true")
+    reuse.add_argument("--revise", action="store_true")
+    for name in ("next", "status", "verify", "skip", "finish"):
+        s = sub.add_parser(name, allow_abbrev=False)
+        s.add_argument("run")
+        if name == "skip":
+            s.add_argument("--reason", required=True)
+        if name == "finish":
+            s.add_argument("--reviewed", required=True, help="File containing acceptance evidence",
+                           type=Path)
+            s.add_argument("--draft", action="store_true")
+            s.add_argument("--partial", action="store_true")
+    return p
+
+
+def options(args):
+    ids = [("#" + x if x.isdigit() else x.upper()) for x in args.ids]
+    require(all(re.fullmatch(rf"(?:{KEY}|#[1-9]\d*)", x) for x in ids), "Invalid ticket ID")
+    require(args.count is None or args.count > 0, "--count must be positive")
+    require(not ids or not (args.count or args.until_blocked or args.next),
+            "Choose named tickets or automatic selection")
+    require(not (args.resume or args.revise) or len(ids) == 1, "Resume one named ticket")
+    return {"ids": ids, "draft": args.draft, "plan": args.plan, "revise": args.revise,
+            "resume": args.resume or args.revise,
+            "limit": None if args.until_blocked else (args.count or len(ids) or 1)}
+
+
+def execute(args):
+    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
+    if args.action == "discover":
+        return discover(root)
+    if args.action == "configure":
+        return configure(root, args.proposal, args.replace)
+    cfg = read_config(root)
+    runner = Run(root, cfg)
+    if args.action == "doctor":
+        return {**doctor(root, cfg), "tickets": len(runner.provider.snapshot())}
+    if args.action == "start":
+        return runner.begin(options(args))
+    require(re.fullmatch("[0-9a-f]{32}", args.run), "Invalid run ID")
+    runner.load(args.run)
+    if args.action == "status":
+        return runner.data
+    if args.action == "next":
+        return runner.pick()
+    if args.action == "skip":
+        require(args.reason.strip(), "Give a reason")
+        return runner.conclude(args.reason)
+    if args.action == "verify":
+        return runner.check()
+    return runner.finish(args.reviewed.read_text(), args.draft, args.partial)
+
+
+if __name__ == "__main__":
+    try:
+        result = execute(parser().parse_args())
+        print(json.dumps(result, indent=2))
+        if isinstance(result, dict) and result.get("passed") is False:
+            sys.exit(1)
+    except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
+        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        sys.exit(2)

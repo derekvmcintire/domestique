@@ -1,0 +1,11 @@
+[tool.ruff]
+target-version = "py39"
+line-length = 105
+
+[tool.ruff.lint.per-file-ignores]
+"tests/test_workflow.py" = ["E402"]
+
+[tool.mypy]
+check_untyped_defs = true
+explicit_package_bases = true
+mypy_path = "plugin"

@@ -1,0 +1,17 @@
+# Architecture and acceptance rules
+
+The host agent conducts the interview, reads requirements, implements changes and assesses acceptance. The same four skills ship in both marketplaces. No nested model invocation, paid API key, background daemon or external database is required.
+
+The CLI validates explicit arguments. The project module discovers configuration and checks origin identity. Markdown and GitHub providers normalize work into Ticket records. Selection is deterministic for a given queue, requested scope, branch list and attempted set. A skipped ticket stays isolated, and fresh snapshots determine subsequent eligibility. An open PR cannot satisfy a prerequisite.
+
+The run coordinator records each transition under the common Git directory. A worktree belongs to a run only while its ticket record names that run. The verification fingerprint covers HEAD, staged entries, tracked changes and nonignored new files. The engine rejects stale evidence. Draft publication requires project opt-in, an explicit draft request at start and finish, a successful check set and a reviewed evidence file. A human or agent still evaluates scope, ownership, output sensitivity and whether review is complete.
+
+The Git adapter never force-pushes or force-removes a worktree. The GitHub adapter rechecks PR identity and replaces only its marked evidence block. An uncertain publication keeps the worktree and commit available for reconciliation. CI and human acceptance remain separate.
+
+## Versioning
+
+The package version and configuration schema are independent. Schema 1 is the initial format. Reject unknown versions before starting work. A later schema change must include a migration and a test preserving preferences. Keep runtime dependencies in the standard library. Add new ticket providers by implementing snapshot and a separate, explicitly authorized delivery path.
+
+## Release checks
+
+Run unit and disposable Git tests, check the marketplace metadata, install from a clean checkout in each host, then exercise local, draft, interruption and revision flows. Check a real project's queue read-only before adopting it. Preserve the original skills until equivalent behavior has been demonstrated. A new project should be able to complete local work without GitHub.

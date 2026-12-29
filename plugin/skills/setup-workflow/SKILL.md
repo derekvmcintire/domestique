@@ -1,0 +1,18 @@
+---
+name: setup-workflow
+description: Configure Domestique for a new or existing Git project through a one-question-at-a-time interview.
+---
+
+Use the installed [Domestique CLI](../../domestique.py). Resolve its absolute path relative to this SKILL.md and run `python3 /absolute/path/domestique.py` from the target Git project's original checkout. Below, `dm` means that command.
+
+Run `dm discover` first. Start from existing configuration when present. Read the project's instructions and relevant manifests and CI jobs. Distinguish evidence from guesses. Never run detected commands during discovery.
+
+Ask **one question per turn**, with a recommendation and its consequence. Skip settled choices. Prioritize any unresolved item in this order.
+
+1. Which source defines work? Choose GitHub Issues, with optional Markdown ordering and prerequisites, or a local Markdown queue. Confirm the base branch when origin/HEAD is missing. Keep issue state authoritative for GitHub.
+2. Which documents govern implementation? Use existing paths. Offer [templates](../../templates/) for missing material. Create only requested documents and preserve existing content. Avoid inventing product requirements.
+3. Which labels or markers require human work? Identify exclusions, project-specific risks, and what evidence clears manual dependencies.
+4. Which commands verify a change in a fresh worktree? Confirm safe argument arrays and any prerequisites. Never infer permission to deploy, use hardware, or install dependencies from a script name.
+5. Should this project permit explicit --draft requests? Local delivery remains the default. Markdown supports local work only.
+
+Show proposed config and file changes with the commands that will run. After the user's answers authorize the changes, write the JSON proposal to a temporary file and run `dm configure /path/to/proposal.json`. Use --replace only for a reviewed update, preserving other preferences. Run `dm doctor` and `dm start --plan`. Report remaining gaps, including missing CLI access or a missing initial commit. Do not seed issues, commit, or push during setup.

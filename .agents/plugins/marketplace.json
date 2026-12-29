@@ -1,0 +1,20 @@
+{
+  "name": "domestique-tools",
+  "interface": {
+    "displayName": "Domestique"
+  },
+  "plugins": [
+    {
+      "name": "domestique",
+      "source": {
+        "source": "local",
+        "path": "./plugin"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
