@@ -33,9 +33,11 @@ def parser():
     reuse = start.add_mutually_exclusive_group()
     reuse.add_argument("--resume", action="store_true")
     reuse.add_argument("--revise", action="store_true")
-    for name in ("next", "status", "verify", "skip", "finish"):
+    for name in ("next", "status", "verify", "wait", "skip", "finish"):
         s = sub.add_parser(name, allow_abbrev=False)
         s.add_argument("run")
+        if name == "wait":
+            s.add_argument("--need", required=True, choices=("criteria", "data", "decision"))
         if name == "skip":
             s.add_argument("--reason", required=True)
         if name == "finish":
@@ -76,6 +78,8 @@ def execute(args):
         return runner.data
     if args.action == "next":
         return runner.pick()
+    if args.action == "wait":
+        return runner.wait(args.need)
     if args.action == "skip":
         require(args.reason.strip(), "Give a reason")
         return runner.conclude(args.reason)

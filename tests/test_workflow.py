@@ -181,6 +181,30 @@ class Repo(unittest.TestCase):
         self.assertEqual((self.root / "mine").read_text(), "untouched")
         self.assertEqual(git(self.root, "branch", "--show-current"), "main")
 
+    def test_wait_keeps_active_ticket_and_requires_fresh_verification(self):
+        first = self.run.begin(opts("--until-blocked"))
+        path = Path(first["workspace"]["path"])
+        (path / "change").write_text("initial")
+        self.run.check()
+        self.run.wait("criteria")
+        again = Run(self.root, self.cfg)
+        again.load(first["run"])
+        task, workspace = again.current()
+        self.assertEqual(workspace, path)
+        self.assertEqual((task["phase"], task["need"]), ("waiting", "criteria"))
+        self.assertEqual(again.data["outcomes"], [])
+        with self.assertRaises(ValueError):
+            again.pick()
+        with self.assertRaises(ValueError):
+            again.finish("old review", False, False)
+        again.wait("data")
+        self.assertEqual(task["need"], "data")
+        (path / "change").write_text("clarified")
+        self.assertTrue(again.check()["passed"])
+        self.assertNotIn("need", task)
+        again.finish("reviewed after clarification", False, False)
+        self.assertEqual(again.pick()["ticket"]["key"], "XX-04")
+
     def test_failure_and_resume(self):
         self.cfg["checks"] = [[sys.executable, "-c", "exit(1)"]]
         first = self.run.begin(opts())

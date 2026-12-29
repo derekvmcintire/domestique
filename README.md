@@ -51,6 +51,12 @@ Use `$workflow-doctor` or `/domestique:workflow-doctor` to inspect prerequisites
 
 In Claude Code use the same arguments after `/domestique:start-work` or `/domestique:review-work`. Review the reported worktree path for local edits. Your original checkout stays on its current branch. A batch runs one ticket at a time and stops without waiting for merges.
 
+## When a ticket needs clarification
+
+If the agent cannot determine what success looks like or needs data only you can supply, it asks one question at a time. Your worktree stays active during the conversation. Answer to continue or ask to skip that ticket. The local run record stores the category of the missing information and leaves the question and reply in chat.
+
+For example, if an import ticket says “handle duplicates” and the project has no established rule, the agent can ask whether the import should skip duplicates or update existing records. It can then turn that answer into a test.
+
 ## Queue formats
 
 **Markdown** uses [this table](plugin/templates/backlog.md). Rows require a unique key like APP-01, dependencies and an outcome. Use full keys or comma-separated numbers with the same prefix. The optional fourth and fifth columns hold references and status. Mark accepted prerequisites done in the original checkout. Local completion by itself leaves dependencies blocked.

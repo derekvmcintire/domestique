@@ -6,6 +6,8 @@ The CLI validates explicit arguments. The project module discovers configuration
 
 The run coordinator records each transition under the common Git directory. A worktree belongs to a run only while its ticket record names that run. The verification fingerprint covers HEAD, staged entries, tracked changes and nonignored new files. The engine rejects stale evidence. Draft publication requires project opt-in, an explicit draft request at start and finish, a successful check set and a reviewed evidence file. A human or agent still evaluates scope, ownership, output sensitivity and whether review is complete.
 
+Before delivery, `wait RUN --need criteria|data|decision` keeps the active workspace and invalidates previous verification. The host asks one question and waits for the answer. Repeated questions update the category. Once the missing information is supplied, verify transitions back through working on the same run. Skip is available for explicitly deferred work.
+
 The Git adapter never force-pushes or force-removes a worktree. The GitHub adapter rechecks PR identity and replaces only its marked evidence block. An uncertain publication keeps the worktree and commit available for reconciliation. CI and human acceptance remain separate.
 
 ## Versioning

@@ -1,2 +1,2 @@
 """Agent Workflow, shared by both plugin hosts."""
-VERSION = "0.1.0"
+VERSION = "0.1.1"

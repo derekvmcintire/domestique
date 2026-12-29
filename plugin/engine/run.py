@@ -80,8 +80,20 @@ class Run:
                 "A newer run has taken over this ticket")
         return task, ws.check_identity(self.root, task)
 
+    def wait(self, need):
+        """Keep a ticket active across turns without storing the user's question or answer."""
+        task, _ = self.current()
+        require(task["phase"] in ("working", "verified", "waiting"),
+                "Reconcile delivery before requesting input")
+        task.update(phase="waiting", need=need)
+        task.pop("fingerprint", None)
+        task.pop("results", None)
+        self.save()
+        return {"run": self.data["id"], "key": task["key"], "phase": task["phase"], "need": need}
+
     def check(self):
         task, path = self.current()
+        task.pop("need", None)
         task["phase"] = "working"
         self.save()
         results = ws.verify(path, task, self.cfg["checks"])
