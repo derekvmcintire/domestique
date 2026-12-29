@@ -9,10 +9,10 @@ Run `dm discover` first. Start from existing configuration when present. Read th
 
 Ask **one question per turn**, with a recommendation and its consequence. Skip settled choices. Prioritize any unresolved item in this order.
 
-1. Which source defines work? Choose GitHub Issues, with optional Markdown ordering and prerequisites, or a local Markdown queue. Confirm the base branch when origin/HEAD is missing. Keep issue state authoritative for GitHub.
+1. Which source defines work? Choose GitHub Issues with optional Markdown ordering and prerequisites, a GitHub Project, a local Markdown queue, or no backlog (`provider: none`, with an empty `backlog` path) for pasted tasks. For a Project, use `provider: github`, an empty `backlog`, and set `github_project` to the board URL through `/projects/NUMBER`. Confirm the base branch when origin/HEAD is missing. Keep issue state authoritative for GitHub.
 2. Which documents govern implementation? Use existing paths. Offer [templates](../../templates/) for missing material. Create only requested documents and preserve existing content. Avoid inventing product requirements.
-3. Which labels or markers require human work? Identify exclusions, project-specific risks, and what evidence clears manual dependencies.
-4. Which commands verify a change in a fresh worktree? Confirm safe argument arrays and any prerequisites. Never infer permission to deploy, use hardware, or install dependencies from a script name.
-5. Should this project permit explicit --draft requests? Local delivery remains the default. Markdown supports local work only.
+3. If using a queue, which labels or markers require human work? Identify exclusions, project-specific risks, and what evidence clears manual dependencies.
+4. Which commands verify a change in a fresh worktree? Confirm safe argument arrays and any prerequisites. For a project without a test suite, propose `git diff --check HEAD` as a baseline and ask which manual checks demonstrate acceptance. Never infer permission to deploy, use hardware, or install dependencies from a script name.
+5. Should this project permit explicit --draft requests? Local delivery remains the default for every source. Draft permission requires the GitHub `repository` in `owner/repo` form, matching origin for both fetch and push, and the repository's default branch as `base`. For a local project without a GitHub queue or draft permission, `repository` can be empty.
 
 Show proposed config and file changes with the commands that will run. After the user's answers authorize the changes, write the JSON proposal to a temporary file and run `dm configure /path/to/proposal.json`. Use --replace only for a reviewed update, preserving other preferences. Run `dm doctor` and `dm start --plan`. Report remaining gaps, including missing CLI access or a missing initial commit. Do not seed issues, commit, or push during setup.

@@ -7,28 +7,41 @@ from dataclasses import asdict
 from . import workspace as ws
 from .github import GitHub
 from .project import git, require, save
-from .queue import Markdown, Provider, select
+from .queue import Markdown, Provider, Ticket, select
 
 
 class Run:
-    def __init__(self, root, cfg, provider=None):
+    def __init__(self, root, cfg, provider=None, delivery=None):
         self.root = root
         self.cfg = cfg
         self.store = ws.common(root) / "domestique"
         self.provider: Provider
-        self.delivery = None
+        self.delivery = delivery
         if cfg["provider"] == "github":
-            self.delivery = provider or GitHub(root, cfg)
-            self.provider = self.delivery
+            self.provider = provider or GitHub(root, cfg)
+            self.delivery = delivery or self.provider
         else:
             self.provider = provider or Markdown(root, cfg)
+            if cfg["allow_drafts"] and self.delivery is None:
+                self.delivery = GitHub(root, cfg)
 
-    def begin(self, options):
+    def begin(self, options, task_text=None, *, task_key=None):
         require(not options["draft"] or self.cfg["allow_drafts"],
                 "Drafts disabled in this project's config")
+        if task_text is not None:
+            require(task_text.strip(), "Provide nonempty task instructions")
+        if self.cfg["provider"] == "none" and task_text is None and not task_key:
+            require(options["plan"] and not options["ids"], "No queue configured. Start a direct task")
         self.data: dict = {"config": self.cfg, "options": options, "attempted": [], "outcomes": [],
                      "active": None, "id": uuid.uuid4().hex}
-        return self.pick()
+        if task_text is not None:
+            if options["plan"]:
+                git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
+                return {"direct": True, "base": self.cfg["base"], "documents": self.cfg["documents"]}
+            task_key = "DIRECT-T" + self.data["id"].upper()
+        if task_key:
+            self.data["task_key"] = task_key
+        return self.pick(task_text)
 
     def load(self, run_id):
         self.data = json.loads((self.store / "runs" / (run_id + ".json")).read_text())
@@ -41,21 +54,46 @@ class Run:
         if task:
             save(self.store / (task["branch"].split("/")[1] + ".json"), task)
 
-    def pick(self):
+    def instructions_path(self):
+        key = self.data.get("task_key")
+        if not key:
+            raise ValueError("Run is not a direct task")
+        return self.store / "tasks" / (key + ".json")
+
+    def task_text(self):
+        return json.loads(self.instructions_path().read_text(encoding="utf-8"))["instructions"]
+
+    def resume_task(self, draft):
+        key = self.data.get("task_key")
+        require(self.instructions_path().is_file(), "Missing direct task instructions")
+        options = {**self.data["options"], "draft": draft, "resume": True}
+        return self.begin(options, task_key=key)
+
+    def pick(self, task_text=None):
         data = self.data
         opts = data["options"]
         require(not data["active"], "Finish or skip the current ticket first")
-        if self.cfg["provider"] == "github" and not opts["plan"]:
+        direct = data.get("task_key")
+        if direct and data["attempted"]:
+            return {"complete": True, "outcomes": data["outcomes"]}
+        remote_base = opts["draft"] or (not direct and self.cfg["provider"] == "github")
+        if remote_base and not opts["plan"]:
+            if opts["draft"] and (direct or self.cfg["provider"] != "github"):
+                self.delivery.check_repository()
             git(self.root, "fetch", "--no-tags", "origin",
                 "refs/heads/*:refs/remotes/origin/*")
-        tickets = self.provider.snapshot()
-        choices = select(tickets, opts, ws.branches(self.root), data["attempted"])
-        if opts["plan"]:
-            return choices
-        if not choices["eligible"]:
-            self.save()
-            return {"complete": True, "outcomes": data["outcomes"], **choices}
-        ticket = tickets[choices["eligible"][0]]
+        if direct:
+            ticket = Ticket(direct, "Direct task")
+        else:
+            tickets = self.provider.snapshot()
+            outside = "outside project queue" if "github_project" in self.cfg else "outside backlog"
+            choices = select(tickets, opts, ws.branches(self.root), data["attempted"], outside)
+            if opts["plan"]:
+                return choices
+            if not choices["eligible"]:
+                self.save()
+                return {"complete": True, "outcomes": data["outcomes"], **choices}
+            ticket = tickets[choices["eligible"][0]]
         record = self.store / (ticket.branch.split("/")[1] + ".json")
         prior = json.loads(record.read_text()) if record.is_file() else None
         require(not opts["revise"] or ticket.pr, "Revision requires an existing open PR")
@@ -64,7 +102,13 @@ class Run:
                 raise ValueError("Current provider cannot inspect a PR")
             pr = self.delivery.lookup(ticket.branch)
             require(pr and pr["html_url"] == ticket.pr, "PR does not match this workflow branch")
-        task = ws.prepare(self.root, self.cfg, ticket, opts["resume"], prior)
+        if remote_base and opts["resume"] and (direct or self.cfg["provider"] != "github"):
+            base = "refs/remotes/origin/" + self.cfg["base"]
+            require(prior and git(self.root, "merge-base", prior["base"], base) == prior["base"],
+                    "Local task base is not in the remote base. Reconcile before publishing")
+        task = ws.prepare(self.root, self.cfg, ticket, opts["resume"], prior, remote_base=remote_base)
+        if task_text is not None:
+            save(self.instructions_path(), {"instructions": task_text})
         task["run"] = data["id"]
         data["active"] = task
         data["attempted"].append(ticket.key)
@@ -120,16 +164,22 @@ class Run:
         if not draft:
             task["phase"] = "local"
             return self.conclude()
-        require(self.cfg["allow_drafts"] and self.cfg["provider"] == "github",
-                "Publishing is disabled")
+        require(self.cfg["allow_drafts"], "Publishing is disabled")
         if self.delivery is None:
             raise ValueError("Current provider cannot publish")
-        tickets = self.provider.snapshot()
-        ticket = tickets[task["key"]]
-        require(all(tickets[d].done for d in ticket.after), "Dependencies changed during work")
-        require(ticket.number == task["number"] and ticket.number and not ticket.manual
-                and not ticket.done and ticket.reason in ("", "open PR"),
-                "Issue state changed. Reconcile first")
+        if self.data.get("task_key"):
+            self.delivery.check_repository()
+            ticket = Ticket(task["key"], "Direct task")
+        else:
+            tickets = self.provider.snapshot()
+            ticket = tickets[task["key"]]
+            require(all(tickets[d].done for d in ticket.after), "Dependencies changed during work")
+            require(ticket.number == task["number"] and not ticket.manual and not ticket.done
+                    and ticket.reason in ("", "open PR"), "Ticket state changed. Reconcile first")
+            if self.cfg["provider"] == "github":
+                require(ticket.number, "GitHub issue is missing. Reconcile first")
+            else:
+                self.delivery.check_repository()
         branch = task["branch"]
         prior = self.delivery.lookup(branch)
         remote = ws.remote_sha(self.root, branch)
@@ -141,16 +191,19 @@ class Run:
             require(remote == task["start"] or (self.data["options"]["resume"] and
                     ws.git(path, "merge-base", remote, task["start"]) == remote),
                     "Remote branch changed")
-        title = f"{ticket.key} {ticket.title}".splitlines()[0][:100].strip()
+        title = (ticket.title if self.data.get("task_key") else
+                 f"{ticket.key} {ticket.title}".splitlines()[0][:100].strip())
         sha = ws.commit(path, task, title)
         task.update(sha=sha, phase="committed")
         self.save()
         if remote != sha:
             git(path, "push", "origin", f"{sha}:refs/heads/{branch}")
         require(ws.remote_sha(self.root, branch) == sha, "Push unconfirmed. Resume to reconcile")
-        link = "Refs" if partial else "Closes"
         body = (f"## Evidence for {sha}\n\n{evidence.strip()}\n\n"
-                f"{len(task['results'])} configured checks passed.\n\n{link} #{ticket.number}")
+                f"{len(task['results'])} configured checks passed.")
+        if ticket.number:
+            link = "Refs" if partial else "Closes"
+            body += f"\n\n{link} #{ticket.number}"
         url = self.delivery.publish(branch, sha, title, body)
         task.update(phase="published", url=url)
         result = self.conclude()

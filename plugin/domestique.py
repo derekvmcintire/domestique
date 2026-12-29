@@ -23,6 +23,7 @@ def parser():
     sub.add_parser("doctor")
     start = sub.add_parser("start", allow_abbrev=False)
     start.add_argument("ids", nargs="*")
+    start.add_argument("--task-stdin", action="store_true", help="Read one direct task from stdin")
     selection = start.add_mutually_exclusive_group()
     selection.add_argument("--count", type=int)
     selection.add_argument("--until-blocked", action="store_true")
@@ -33,13 +34,15 @@ def parser():
     reuse = start.add_mutually_exclusive_group()
     reuse.add_argument("--resume", action="store_true")
     reuse.add_argument("--revise", action="store_true")
-    for name in ("next", "status", "verify", "wait", "skip", "finish"):
+    for name in ("next", "status", "task", "resume-task", "verify", "wait", "skip", "finish"):
         s = sub.add_parser(name, allow_abbrev=False)
         s.add_argument("run")
         if name == "wait":
             s.add_argument("--need", required=True, choices=("criteria", "data", "decision"))
         if name == "skip":
             s.add_argument("--reason", required=True)
+        if name == "resume-task":
+            s.add_argument("--draft", action="store_true")
         if name == "finish":
             s.add_argument("--reviewed", required=True, help="File containing acceptance evidence",
                            type=Path)
@@ -49,6 +52,9 @@ def parser():
 
 
 def options(args):
+    if args.task_stdin:
+        require(not (args.ids or args.count is not None or args.until_blocked or args.next
+                     or args.resume or args.revise), "Choose a direct task or queue options")
     ids = [("#" + x if x.isdigit() else x.upper()) for x in args.ids]
     require(all(re.fullmatch(rf"(?:{KEY}|#[1-9]\d*)", x) for x in ids), "Invalid ticket ID")
     require(args.count is None or args.count > 0, "--count must be positive")
@@ -69,13 +75,22 @@ def execute(args):
     cfg = read_config(root)
     runner = Run(root, cfg)
     if args.action == "doctor":
-        return {**doctor(root, cfg), "tickets": len(runner.provider.snapshot())}
+        return {**doctor(root, cfg), "provider": cfg["provider"],
+                "tickets": len(runner.provider.snapshot())}
     if args.action == "start":
-        return runner.begin(options(args))
+        selection = options(args)
+        if args.task_stdin:
+            require(not sys.stdin.isatty(), "Pipe task text to --task-stdin")
+            return runner.begin(selection, sys.stdin.buffer.read().decode("utf-8"))
+        return runner.begin(selection)
     require(re.fullmatch("[0-9a-f]{32}", args.run), "Invalid run ID")
     runner.load(args.run)
     if args.action == "status":
         return runner.data
+    if args.action == "task":
+        return {"instructions": runner.task_text()}
+    if args.action == "resume-task":
+        return runner.resume_task(args.draft)
     if args.action == "next":
         return runner.pick()
     if args.action == "wait":

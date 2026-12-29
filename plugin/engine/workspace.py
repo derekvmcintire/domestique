@@ -36,10 +36,10 @@ def check_identity(root, task):
     return path
 
 
-def prepare(root, cfg, ticket, resume, prior):
+def prepare(root, cfg, ticket, resume, prior, *, remote_base):
     branch = ticket.branch
     base = "refs/heads/" + cfg["base"]
-    if cfg["provider"] == "github":
+    if remote_base:
         base = "refs/remotes/origin/" + cfg["base"]
     base_sha = git(root, "rev-parse", "--verify", base)
     path = common(root) / "domestique" / "trees" / branch.split("/")[1]

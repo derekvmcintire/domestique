@@ -1,6 +1,6 @@
 """One queue model for Markdown-only and GitHub-backed projects."""
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from graphlib import CycleError, TopologicalSorter
 from typing import Protocol
 
@@ -156,7 +156,16 @@ def same_repo(pr, cfg):
     return (pr["head"].get("repo") or {}).get("full_name", "").lower() == cfg["repository"].lower()
 
 
-def select(tickets, options, busy, attempted):
+def project_queue(tickets, members, priorities):
+    ranks = {option: rank for rank, option in enumerate(priorities)}
+    candidates = {number: ranks.get(priority, len(ranks))
+                  for number, (status, priority) in members.items() if status == "Todo"}
+    ordered = sorted(tickets.values(), key=lambda t: (
+        candidates.get(t.number, len(ranks) + 1), t.number))
+    return {t.key: replace(t, automatic=t.number in candidates) for t in ordered}
+
+
+def select(tickets, options, busy, attempted, outside="outside backlog"):
     numbers = {"#" + str(t.number): t.key for t in tickets.values() if t.number}
     asked = [numbers.get(k, k) for k in options["ids"]]
     order = list(dict.fromkeys(asked)) if asked else list(tickets)
@@ -167,7 +176,7 @@ def select(tickets, options, busy, attempted):
             skipped[key] = "unknown ticket"
             continue
         missing = [tickets[d] for d in t.after if not tickets[d].done]
-        reason = ("outside backlog" if not asked and not t.automatic else
+        reason = (outside if not asked and not t.automatic else
                   "already attempted" if key in attempted else "done" if t.done else
                   "manual verification" if t.manual else t.reason)
         if not reason and t.branch in busy:

@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 CONFIG = ".workflow/config.json"
+PROJECT_URL = re.compile(r"https://github\.com/(users|orgs)/([\w.-]+)/projects/([1-9][0-9]*)/?")
 
 
 def require(condition, reason):
@@ -47,6 +48,7 @@ def discover(root):
     files = [p for p in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md")
              if (root / p).is_file()] + docs
     backlog = next((p for p in docs if "backlog" in p.lower()), "")
+    provider = "github" if remote else ("markdown" if backlog else "none")
     checks: list[list[str]] = []
     if (root / "package.json").is_file():
         scripts = json.loads((root / "package.json").read_text()).get("scripts", {})
@@ -62,7 +64,7 @@ def discover(root):
                                       "Cargo.toml", "go.mod", "Makefile", "build.gradle")
                           if (root / p).exists()],
             "existing": json.loads((root / CONFIG).read_text()) if (root / CONFIG).is_file() else None,
-            "suggested": {"schema": 1, "provider": "github" if remote else "markdown",
+            "suggested": {"schema": 1, "provider": provider,
                           "repository": remote, "base": base, "backlog": backlog,
                           "documents": [p for p in files if p in ("AGENTS.md", "CLAUDE.md")
                                         or "standards" in p],
@@ -75,22 +77,31 @@ def validate(root, cfg):
     require(isinstance(cfg, dict), "Configuration must be an object")
     fields = {"schema", "provider", "repository", "base", "backlog", "documents",
               "manual_labels", "blocked_labels", "checks", "allow_drafts"}
-    require(set(cfg) == fields, f"Missing or unknown keys: {sorted(fields ^ set(cfg))}")
+    actual = set(cfg) - {"github_project"}
+    require(actual == fields, f"Missing or unknown keys: {sorted(fields ^ actual)}")
     require(type(cfg["schema"]) is int and cfg["schema"] == 1, "Unsupported config schema")
-    require(cfg["provider"] in ("github", "markdown"), "Use github or markdown")
+    require(cfg["provider"] in ("github", "markdown", "none"), "Use github, markdown or none")
     require(type(cfg["allow_drafts"]) is bool, "allow_drafts must be boolean")
     for key in ("repository", "base", "backlog"):
         require(isinstance(cfg[key], str), f"{key} must be a string")
+    if "github_project" in cfg:
+        url = cfg["github_project"]
+        require(isinstance(url, str) and PROJECT_URL.fullmatch(url),
+                "Use a GitHub Project URL ending in /projects/NUMBER")
+        require(cfg["provider"] == "github" and not cfg["backlog"],
+                "A GitHub Project requires the github provider and an empty backlog path")
     require(cfg["base"] and not cfg["base"].startswith("-"), "Expected a base branch")
     git(root, "check-ref-format", "refs/heads/" + cfg["base"])
-    if cfg["provider"] == "github":
+    if cfg["provider"] == "github" or cfg["allow_drafts"]:
         require(re.fullmatch(r"[\w.-]+/[\w.-]+", cfg["repository"]), "Use owner/repo")
         for flags in ([], ["--push"]):
             urls = git(root, "remote", "get-url", *flags, "--all", "origin").splitlines()
             require(len(urls) == 1 and identity(urls[0]).lower() == cfg["repository"].lower(),
                     "Expected one origin matching repository for fetch and push")
-    else:
-        require(cfg["backlog"] and not cfg["allow_drafts"], "Markdown needs a backlog and local delivery")
+    if cfg["provider"] == "markdown":
+        require(cfg["backlog"], "Markdown needs a backlog")
+    if cfg["provider"] == "none":
+        require(not cfg["backlog"], "No-backlog mode requires an empty backlog path")
     for key in ("documents", "manual_labels", "blocked_labels"):
         require(isinstance(cfg[key], list) and all(isinstance(v, str) and v.strip()
                                                     for v in cfg[key]), f"Invalid {key}")
@@ -134,12 +145,13 @@ def configure(root, proposal, replace):
 
 def doctor(root, cfg):
     tools = {c[0] for c in cfg["checks"]} | {"git"}
-    if cfg["provider"] == "github":
+    uses_github = cfg["provider"] == "github" or cfg["allow_drafts"]
+    if uses_github:
         tools.add("gh")
     missing = sorted(t for t in tools if not (shutil.which(t) if "/" not in t else (root / t).is_file()))
     require(not missing, f"Missing executables: {missing}")
-    if cfg["provider"] == "github":
+    if uses_github:
         command(root, "gh", "auth", "status", "--hostname", "github.com")
-    else:
+    if cfg["provider"] != "github":
         git(root, "rev-parse", "--verify", "refs/heads/" + cfg["base"])
     return {"tools": sorted(tools), "configured_checks": len(cfg["checks"])}

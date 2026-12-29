@@ -1,12 +1,40 @@
-"""GitHub REST via the user's authenticated gh CLI."""
+"""GitHub REST and GraphQL via the user's authenticated gh CLI."""
 import json
 import subprocess
 
-from .project import command, optional, require
-from .queue import Markdown, github_queue, same_repo
+from .project import PROJECT_URL, command, optional, require
+from .queue import Markdown, github_queue, project_queue, same_repo
 
 BEGIN = "<!-- domestique:begin -->"
 END = "<!-- domestique:end -->"
+PROJECT_QUERY = """
+query($owner: String!, $number: Int!, $endCursor: String) {
+  owner: OWNER_KIND(login: $owner) {
+    projectV2(number: $number) {
+      closed
+      status: field(name: "Status") {
+        ... on ProjectV2SingleSelectField { options { name } }
+      }
+      priority: field(name: "Priority") {
+        ... on ProjectV2SingleSelectField { options { id } }
+      }
+      items(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isArchived
+          content { ... on Issue { number repository { nameWithOwner } } }
+          status: fieldValueByName(name: "Status") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+          priority: fieldValueByName(name: "Priority") {
+            ... on ProjectV2ItemFieldSingleSelectValue { optionId }
+          }
+        }
+      }
+    }
+  }
+}
+"""
 
 
 def update_body(previous, evidence):
@@ -37,13 +65,64 @@ class GitHub:
         base = "refs/remotes/origin/" + self.cfg["base"]
         return optional(self.root, "merge-base", sha, base) == sha
 
-    def snapshot(self):
+    def check_repository(self):
         info = json.loads(self.api())
         require(info["full_name"].lower() == self.repo.lower()
                 and info["default_branch"] == self.cfg["base"], "Repository or default branch changed")
-        return github_queue(Markdown(self.root, self.cfg).snapshot(), self.cfg,
-                            self.pages("/issues?state=all&per_page=100"),
-                            self.pages("/pulls?state=all&per_page=100"), self.landed)
+
+    def snapshot(self):
+        self.check_repository()
+        tickets = github_queue(Markdown(self.root, self.cfg).snapshot(), self.cfg,
+                               self.pages("/issues?state=all&per_page=100"),
+                               self.pages("/pulls?state=all&per_page=100"), self.landed)
+        if "github_project" in self.cfg:
+            members, priorities = self.project_items()
+            return project_queue(tickets, members, priorities)
+        return tickets
+
+    def project_items(self):
+        url = self.cfg["github_project"]
+        match = PROJECT_URL.fullmatch(url)
+        if match is None:
+            raise ValueError("Use a GitHub Project URL ending in /projects/NUMBER")
+        kind, owner, project_number = match.groups()
+        owner_kind = "user" if kind == "users" else "organization"
+        query = PROJECT_QUERY.replace("OWNER_KIND", owner_kind)
+        pages = json.loads(command(self.root, "gh", "api", "graphql", "--hostname", "github.com",
+                                   "--paginate", "--slurp", "-f", "query=" + query,
+                                   "-f", "owner=" + owner, "-F", "number=" + project_number))
+        require(pages, f"No GitHub Project response for {url}")
+        members = {}
+        priorities = None
+        has_next_page = True
+        for page in pages:
+            require(not page.get("errors"), f"Could not read the complete GitHub Project at {url}")
+            project = ((page.get("data") or {}).get("owner") or {}).get("projectV2")
+            if not project or project["closed"]:
+                raise ValueError(f"Expected an accessible, open GitHub Project at {url}")
+            statuses = (project["status"] or {}).get("options", [])
+            require(any(status["name"] == "Todo" for status in statuses),
+                    "GitHub Project needs a single-select Status field with a Todo option")
+            priority_options = (project["priority"] or {}).get("options")
+            if priority_options is None:
+                raise ValueError("GitHub Project needs a single-select Priority field")
+            page_priorities = [option["id"] for option in priority_options]
+            require(priorities is None or priorities == page_priorities,
+                    "GitHub Project Priority options changed during pagination. Retry")
+            priorities = page_priorities
+            items = project["items"]
+            has_next_page = items["pageInfo"]["hasNextPage"]
+            for item in items["nodes"]:
+                content = item["content"] or {}
+                repository = content.get("repository", {}).get("nameWithOwner", "")
+                if item["isArchived"] or repository.lower() != self.repo.lower():
+                    continue
+                number = content["number"]
+                require(number not in members, "GitHub Project items changed during pagination. Retry")
+                members[number] = ((item["status"] or {}).get("name"),
+                                   (item["priority"] or {}).get("optionId"))
+        require(not has_next_page, "Incomplete GitHub Project pagination")
+        return members, priorities
 
     def lookup(self, branch):
         owner = self.repo.split("/")[0]

@@ -1,4 +1,6 @@
 import json
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -49,6 +51,9 @@ class Queue(unittest.TestCase):
         for args in (["--count", "0"], ["--resume"], ["1", "--next"], ["-1"]):
             with self.assertRaises(ValueError):
                 opts(*args)
+        for flags in (["--count", "0"], ["--next"], ["--until-blocked"], ["--resume"], ["--revise"], ["#1"]):
+            with self.assertRaisesRegex(ValueError, "direct task or queue options"):
+                opts("--task-stdin", *flags)
 
     def test_graph(self):
         for text in (BACKLOG.replace("01 | Second", "99 | Second"),
@@ -93,6 +98,51 @@ class Queue(unittest.TestCase):
         q = github_queue(rows(BACKLOG), self.cfg, [issue(8)], [])
         self.assertFalse(select(q, opts(), set(), [])["eligible"])
         self.assertEqual(select(q, opts("#8"), set(), [])["eligible"], ["XX-08"])
+
+    def test_project_snapshot_filters_and_orders_automatic_work(self):
+        def item(number, status="Todo", priority="high", repo="demo/example", archived=False):
+            return {"content": {"number": number, "repository": {"nameWithOwner": repo}},
+                    "isArchived": archived, "status": {"name": status},
+                    "priority": {"optionId": priority} if priority else None}
+
+        def page(nodes, more):
+            return {"data": {"owner": {"projectV2": {
+                "closed": False, "status": {"options": [{"name": "Todo"}]},
+                "priority": {"options": [{"id": "high"}, {"id": "low"}]},
+                "items": {"nodes": nodes, "pageInfo": {"hasNextPage": more}}}}}}
+
+        board = [
+            page([item(6), item(1, priority="low"), item(2, priority=None),
+                  item(3, status="In Progress"), item(4, archived=True)], True),
+            page([item(5, repo="demo/other"), item(7), item(8), item(9, status=None),
+                  {**item(10), "content": {}}, item(11)], False),
+        ]
+        issues = [issue(n) for n in range(1, 12)] + [issue(12)]
+        issues[6]["body"] = "Depends on: #12"
+        issues[10]["body"] = "Depends on: #10"
+        issues[9]["state"] = "closed"
+        cfg = {**self.cfg, "backlog": "",
+               "github_project": "https://github.com/users/demo/projects/7"}
+        api = GitHub(None, cfg)
+        with patch.object(api, "check_repository"), \
+                patch.object(api, "pages", return_value=issues) as pages, \
+                patch("engine.github.command", return_value=json.dumps(board)) as command:
+            pages.side_effect = [issues, [pull(8), pull(10, True), pull(12)]]
+            tickets = api.snapshot()
+            self.assertIn("--paginate", command.call_args.args)
+
+        plan = select(tickets, opts("--until-blocked"), set(), [], "outside project queue")
+        self.assertEqual(plan["eligible"], ["XX-06", "XX-11", "XX-01", "XX-02"])
+        self.assertEqual(plan["skipped"]["XX-07"], "needs XX-12")
+        self.assertEqual(plan["after_merge"]["XX-07"], [pull(12)["html_url"]])
+        self.assertEqual(plan["skipped"]["XX-08"], "open PR")
+        for number in (3, 4, 5, 9, 10, 12):
+            self.assertEqual(plan["skipped"][f"XX-{number:02}"], "outside project queue")
+        self.assertEqual(select(tickets, opts("#3"), set(), [])["eligible"], ["XX-03"])
+
+        with patch("engine.github.command", return_value=json.dumps(board[:1])), \
+                self.assertRaisesRegex(ValueError, "Incomplete GitHub Project pagination"):
+            api.project_items()
 
     def test_explicit_merge_evidence(self):
         closed = issue(1, state="closed")
@@ -152,12 +202,108 @@ class Repo(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(self.root, {**self.cfg, **override})
 
+    def test_switch_to_project_preserves_existing_configuration(self):
+        git(self.root, "remote", "add", "origin", "https://github.com/demo/example.git")
+        cfg = {**self.cfg, "provider": "github", "repository": "demo/example", "backlog": "",
+               "github_project": "https://github.com/orgs/demo/projects/7"}
+        self.proposal.write_text(json.dumps(cfg))
+        self.assertEqual(configure(self.root, self.proposal, True), "configured")
+        self.assertEqual(read_config(self.root), cfg)
+        self.assertTrue((self.root / self.cfg["backlog"]).is_file())
+        for override in ({"backlog": self.cfg["backlog"]}, {"provider": "none"},
+                         {"github_project": "https://example.org/users/demo/projects/7"}):
+            with self.assertRaises(ValueError):
+                validate(self.root, {**cfg, **override})
+
     def test_plan(self):
         self.assertEqual(self.run.begin(opts("--plan"))["eligible"], ["XX-01"])
         self.assertFalse(self.run.store.exists())
         self.assertEqual(branches(self.root), {"main"})
         with self.assertRaises(ValueError):
             self.run.begin(opts("--draft"))
+
+    def cli(self, *args, input=None):
+        return subprocess.run([sys.executable, str(PLUGIN / "domestique.py"), *args],
+                              cwd=self.root, input=input, capture_output=True, check=False)
+
+    def no_backlog(self, *, drafts=False):
+        cfg = {**self.cfg, "provider": "none", "backlog": "", "allow_drafts": drafts}
+        return cfg
+
+    def test_direct_task_cli_offline(self):
+        text = "Synthetic instructions\r\n--draft #42 $(touch should-not-exist) `echo hello` '\"\n"
+        (self.root / "docs/backlog.md").unlink()
+        self.assertEqual(discover(self.root)["suggested"]["provider"], "none")
+        cfg = self.no_backlog()
+        self.proposal.write_text(json.dumps(cfg))
+        configure(self.root, self.proposal, True)
+        self.assertEqual(json.loads(self.cli("doctor").stdout)["tickets"], 0)
+        git(self.root, "remote", "add", "origin", str(self.root.parent / "unavailable.git"))
+        preview = self.cli("start", "--task-stdin", "--plan", input=text.encode())
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertTrue(json.loads(preview.stdout)["direct"])
+        self.assertFalse(self.run.store.exists())
+        self.assertEqual(branches(self.root), {"main"})
+        self.assertEqual(self.cli("start").returncode, 2)
+        self.assertEqual(self.cli("start", "--task-stdin", input=b"\n").returncode, 2)
+
+        started = self.cli("start", "--task-stdin", input=text.encode())
+        self.assertEqual(started.returncode, 0, started.stderr)
+        first = json.loads(started.stdout)
+        self.assertFalse(first["draft"])
+        self.assertEqual(first["ticket"]["number"], 0)
+        self.assertNotIn(b"Synthetic instructions", started.stdout)
+        run = first["run"]
+        self.assertNotIn(b"Synthetic instructions", self.cli("status", run).stdout)
+        self.assertEqual(json.loads(self.cli("task", run).stdout)["instructions"], text)
+        task_file, = (self.run.store / "tasks").iterdir()
+        self.assertEqual(stat.S_IMODE(task_file.stat().st_mode), 0o600)
+
+        second = json.loads(self.cli("start", "--task-stdin", input=text.encode()).stdout)
+        self.assertNotEqual(second["ticket"]["key"], first["ticket"]["key"])
+        path = Path(first["workspace"]["path"])
+        (path / "change").write_text("keep this edit")
+        self.assertFalse((self.root / "should-not-exist").exists())
+        self.assertEqual(self.cli("wait", run, "--need", "criteria").returncode, 0)
+        resumed = json.loads(self.cli("resume-task", run).stdout)
+        self.assertEqual(resumed["workspace"]["path"], str(path))
+        self.assertEqual(resumed["ticket"]["key"], first["ticket"]["key"])
+        self.assertEqual((path / "change").read_text(), "keep this edit")
+        current = resumed["run"]
+        self.assertEqual(self.cli("verify", run).returncode, 2)
+        self.assertEqual(self.cli("verify", current).returncode, 0)
+        evidence = self.root.parent / "evidence.md"
+        evidence.write_text("Reviewed")
+        self.assertEqual(self.cli("finish", current, "--reviewed", str(evidence)).returncode, 0)
+        self.assertTrue(json.loads(self.cli("next", current).stdout)["complete"])
+
+    def test_direct_task_bypasses_configured_github_queue(self):
+        cfg = {**self.cfg, "provider": "github"}
+        with patch.object(GitHub, "snapshot", side_effect=AssertionError("queue read")):
+            runner = Run(self.root, cfg)
+            first = runner.begin(opts("--task-stdin"), "Direct task")
+        self.assertEqual(first["workspace"]["base"], git(self.root, "rev-parse", "main"))
+
+    def test_direct_task_draft_uses_delivery_without_closing_reference(self):
+        remote = self.root.parent / "direct.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        with patch.object(GitHub, "check_repository"), patch.object(GitHub, "lookup", return_value=None), \
+                patch.object(GitHub, "publish", return_value="https://example.org/pull/1") as publish, \
+                patch("engine.workspace.cleanup", return_value="Dry-run cleanup"):
+            runner = Run(self.root, self.no_backlog(drafts=True))
+            first = runner.begin(opts("--task-stdin", "--draft"), "Private text: --draft #42")
+            path = Path(first["workspace"]["path"])
+            (path / "change").write_text("hello")
+            git(path, "add", "change")
+            self.assertTrue(runner.check()["passed"])
+            outcome = runner.finish("Reviewed", True, False)
+        self.assertEqual(git(remote, "rev-parse", first["workspace"]["branch"]), outcome["sha"])
+        self.assertEqual(publish.call_args.args[2], "Direct task")
+        body = publish.call_args.args[3]
+        self.assertIn("Reviewed", body)
+        self.assertNotRegex(body, r"Private text|#42|Closes|Refs")
 
     def test_local_batch(self):
         (self.root / "mine").write_text("untouched")

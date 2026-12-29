@@ -51,6 +51,16 @@ Use `$workflow-doctor` or `/domestique:workflow-doctor` to inspect prerequisites
 
 In Claude Code use the same arguments after `/domestique:start-work` or `/domestique:review-work`. Review the reported worktree path for local edits. Your original checkout stays on its current branch. A batch runs one ticket at a time and stops without waiting for merges.
 
+## Pasted tasks
+
+Choose **no backlog** during setup (`provider: "none"`, `backlog: ""`) to work without a tracker. You can also start a pasted task in a project with an existing queue. A local direct task starts at the configured local base branch and runs offline, including in projects that normally use GitHub Issues.
+
+In Codex invoke `$start-work --task`. In Claude Code invoke `/domestique:start-work --task`. Paste instructions on subsequent lines or in the next message when prompted. Put `--plan` or `--draft` on the invocation line to request that mode. The pasted lines are taken as task text, including any issue numbers or flags. Preview checks the local base and returns project context without creating a run or worktree. Each actual start gets a distinct task identity, even when the pasted text is identical.
+
+The engine stores instructions privately under the common Git directory. Normal start and status output includes metadata. Use `status RUN` to continue an active run, `resume-task RUN` to reopen the task in the same workspace, or `task RUN` to explicitly retrieve the stored text for review. Invoke `$review-work RUN` in Codex or `/domestique:review-work RUN` in Claude Code to review the changes. The same project documents, clarification steps and checks apply to direct tasks. Keep raw instructions out of evidence and source files.
+
+GitHub draft delivery works independently of the source. It requires `allow_drafts: true`, `repository` set to `owner/repo` matching the GitHub origin, and `base` set to that repository's default branch. Explicitly request `--draft` at both start or resume and finish. Direct-task drafts use the title “Direct task” and include sanitized review evidence. Domestique adds a GitHub issue reference only for work sourced from GitHub Issues.
+
 ## When a ticket needs clarification
 
 If the agent cannot determine what success looks like or needs data only you can supply, it asks one question at a time. Your worktree stays active during the conversation. Answer to continue or ask to skip that ticket. The local run record stores the category of the missing information and leaves the question and reply in chat.
@@ -64,6 +74,8 @@ For example, if an import ticket says “handle duplicates” and the project ha
 **GitHub** uses github.com origin and the default branch. Prefix issue titles with `[APP-01]` to match a backlog row. With a backlog, automatic selection follows its order and named issue numbers can also select other issues. Without one, the queue uses ascending issue numbers. Use `Depends on: #12, APP-04` or a `## Dependencies` section. Reference each completed issue with a closing keyword in a merged PR targeting the default branch. A matching bracketed PR title plus an explicit Refs #number also counts on merge. For a direct commit, an issue line beginning with Implemented in followed by its full GitHub commit URL is checked against the local origin base history. Closed issues without merge evidence stay unresolved. The provider reads paginated issue and PR snapshots and does not create issues or change labels.
 
 Bench, Live and Manual prefixes in backlog outcomes or configured manual labels reserve tickets for humans. Closed manual issues require a human-applied `verified` label. Configured blocked labels, existing branches, assigned work and open PRs exclude automatic selection. Resume requires a matching local Domestique record. Unmanaged branches and PRs need manual reconciliation.
+
+**GitHub Projects** uses the GitHub provider with an empty `backlog` and a `github_project` URL such as `https://github.com/users/OWNER/projects/5` or `https://github.com/orgs/OWNER/projects/5`. Automatic selection considers unarchived issues from the configured repository with project Status set to `Todo`. The order of the board's single-select Priority options determines queue order. Unset priorities go last, and ties use ascending issue numbers. Named issues can still be selected directly. Dependency, PR and completion checks use repository evidence, including for prerequisites outside the board. The authenticated `gh` session needs read access to the project. Preview the queue with `start --plan --until-blocked`.
 
 ## Configuration example
 
@@ -95,6 +107,7 @@ python3 "$DM" discover
 python3 "$DM" configure /path/to/reviewed-config.json
 python3 "$DM" doctor
 python3 "$DM" start --plan
+python3 "$DM" start --task-stdin < /path/to/private-task.txt
 python3 "$DM" start '#86' --draft
 # Use the returned run ID and edit only the reported worktree.
 # Inspect and stage only the intended files for a draft.
