@@ -47,7 +47,7 @@ def discover(root):
     files = [p for p in ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md")
              if (root / p).is_file()] + docs
     backlog = next((p for p in docs if "backlog" in p.lower()), "")
-    checks = []
+    checks: list[list[str]] = []
     if (root / "package.json").is_file():
         scripts = json.loads((root / "package.json").read_text()).get("scripts", {})
         tool = next((name for name, lock in (("pnpm", "pnpm-lock.yaml"), ("yarn", "yarn.lock"))

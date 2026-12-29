@@ -102,7 +102,7 @@ class Queue(unittest.TestCase):
         self.assertFalse(github_queue({}, self.cfg, [closed], [ref])["XX-01"].done)
         closed["body"] = "Implemented in https://github.com/demo/example/commit/" + "a" * 40
         for reachable in (True, False):
-            q = github_queue({}, self.cfg, [closed], [], lambda sha: reachable)
+            q = github_queue({}, self.cfg, [closed], [], lambda sha, value=reachable: value)
             self.assertEqual(q["XX-01"].done, reachable)
 
     def test_partial_revision(self):

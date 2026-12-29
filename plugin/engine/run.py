@@ -20,7 +20,7 @@ class Run:
     def begin(self, options):
         require(not options["draft"] or self.cfg["allow_drafts"],
                 "Drafts disabled in this project's config")
-        self.data = {"config": self.cfg, "options": options, "attempted": [], "outcomes": [],
+        self.data: dict = {"config": self.cfg, "options": options, "attempted": [], "outcomes": [],
                      "active": None, "id": uuid.uuid4().hex}
         return self.pick()
 

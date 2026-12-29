@@ -33,7 +33,7 @@ class Provider(Protocol):
 
 
 def rows(text):
-    tickets = {}
+    tickets: dict[str, Ticket] = {}
     active = False
     for line in text.splitlines():
         if not line.strip().startswith("|"):
