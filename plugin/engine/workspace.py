@@ -82,7 +82,7 @@ def fingerprint(path):
 def verify(path, task, checks):
     task["phase"] = "working"
     before = fingerprint(path)
-    results = []
+    results: list[dict] = []
     for args in checks:
         with tempfile.TemporaryFile() as log:
             try:

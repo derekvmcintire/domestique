@@ -21,3 +21,32 @@ jobs:
           python -m pip install ruff mypy
           ruff check plugin tools tests
           mypy plugin tools
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Install host CLIs on the disposable runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/hosts" @anthropic-ai/claude-code @openai/codex
+          echo "$RUNNER_TEMP/hosts/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Validate and install Claude Code plugin
+        run: |
+          claude --version
+          claude plugin validate ./plugin
+          claude plugin validate ./.claude-plugin/marketplace.json
+          claude plugin marketplace add "$GITHUB_WORKSPACE"
+          claude plugin install domestique@domestique-tools
+          claude plugin list | grep domestique
+      - name: Install Codex plugin
+        if: always()
+        run: |
+          codex --version
+          codex plugin marketplace add "$GITHUB_WORKSPACE"
+          codex plugin add domestique@domestique-tools
+          codex plugin list --marketplace domestique-tools --json | grep domestique

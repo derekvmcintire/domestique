@@ -7,7 +7,7 @@ from dataclasses import asdict
 from . import workspace as ws
 from .github import GitHub
 from .project import git, require, save
-from .queue import Markdown, select
+from .queue import Markdown, Provider, select
 
 
 class Run:
@@ -15,7 +15,13 @@ class Run:
         self.root = root
         self.cfg = cfg
         self.store = ws.common(root) / "domestique"
-        self.provider = provider or (GitHub if cfg["provider"] == "github" else Markdown)(root, cfg)
+        self.provider: Provider
+        self.delivery = None
+        if cfg["provider"] == "github":
+            self.delivery = provider or GitHub(root, cfg)
+            self.provider = self.delivery
+        else:
+            self.provider = provider or Markdown(root, cfg)
 
     def begin(self, options):
         require(not options["draft"] or self.cfg["allow_drafts"],
@@ -54,7 +60,9 @@ class Run:
         prior = json.loads(record.read_text()) if record.is_file() else None
         require(not opts["revise"] or ticket.pr, "Revision requires an existing open PR")
         if ticket.pr:
-            pr = self.provider.lookup(ticket.branch)
+            if self.delivery is None:
+                raise ValueError("Current provider cannot inspect a PR")
+            pr = self.delivery.lookup(ticket.branch)
             require(pr and pr["html_url"] == ticket.pr, "PR does not match this workflow branch")
         task = ws.prepare(self.root, self.cfg, ticket, opts["resume"], prior)
         task["run"] = data["id"]
@@ -102,6 +110,8 @@ class Run:
             return self.conclude()
         require(self.cfg["allow_drafts"] and self.cfg["provider"] == "github",
                 "Publishing is disabled")
+        if self.delivery is None:
+            raise ValueError("Current provider cannot publish")
         tickets = self.provider.snapshot()
         ticket = tickets[task["key"]]
         require(all(tickets[d].done for d in ticket.after), "Dependencies changed during work")
@@ -109,7 +119,7 @@ class Run:
                 and not ticket.done and ticket.reason in ("", "open PR"),
                 "Issue state changed. Reconcile first")
         branch = task["branch"]
-        prior = self.provider.lookup(branch)
+        prior = self.delivery.lookup(branch)
         remote = ws.remote_sha(self.root, branch)
         require(not ticket.pr or (prior and prior["html_url"] == ticket.pr), "Different PR now owns ticket")
         require(not prior or (prior["head"]["sha"] == remote and
@@ -129,11 +139,11 @@ class Run:
         link = "Refs" if partial else "Closes"
         body = (f"## Evidence for {sha}\n\n{evidence.strip()}\n\n"
                 f"{len(task['results'])} configured checks passed.\n\n{link} #{ticket.number}")
-        url = self.provider.publish(branch, sha, title, body)
+        url = self.delivery.publish(branch, sha, title, body)
         task.update(phase="published", url=url)
         result = self.conclude()
         try:
-            result["cleanup"] = ws.cleanup(self.root, task, self.provider)
+            result["cleanup"] = ws.cleanup(self.root, task, self.delivery)
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             result["cleanup"] = f"Inspect {path}: {exc}"
         self.save()
