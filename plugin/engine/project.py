@@ -16,7 +16,7 @@ def require(condition, reason):
 
 def command(cwd, *args, timeout=90):
     result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                            stdin=subprocess.DEVNULL)
+                            check=False, stdin=subprocess.DEVNULL)
     if result.returncode:
         raise ValueError(f"{args[0]} {args[1]} failed: {result.stderr.strip()[-600:]}")
     return result.stdout.rstrip("\n")
@@ -35,7 +35,7 @@ def optional(root, *args):
 
 def identity(url):
     match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
-                         r"([\w.-]+/[\w.-]+?)(?:\.git)?/?", url, re.I)
+                         r"([\w.-]+/[\w.-]+?)(?:\.git)?/?", url, re.IGNORECASE)
     return match[1] if match else ""
 
 
@@ -73,8 +73,8 @@ def discover(root):
 
 def validate(root, cfg):
     require(isinstance(cfg, dict), "Configuration must be an object")
-    fields = set("schema provider repository base backlog documents manual_labels "
-                 "blocked_labels checks allow_drafts".split())
+    fields = {"schema", "provider", "repository", "base", "backlog", "documents",
+              "manual_labels", "blocked_labels", "checks", "allow_drafts"}
     require(set(cfg) == fields, f"Missing or unknown keys: {sorted(fields ^ set(cfg))}")
     require(type(cfg["schema"]) is int and cfg["schema"] == 1, "Unsupported config schema")
     require(cfg["provider"] in ("github", "markdown"), "Use github or markdown")

@@ -28,7 +28,7 @@ def main():
     if args.ticket:
         if not args.outcome or args.minutes is None or min(args.minutes, args.tokens or 0) < 0:
             parser.error("Supply outcome and nonnegative cumulative minutes and optional tokens")
-        data[args.ticket] = dict(outcome=args.outcome, minutes=args.minutes, tokens=args.tokens)
+        data[args.ticket] = {"outcome": args.outcome, "minutes": args.minutes, "tokens": args.tokens}
         args.file.write_text(json.dumps(data, indent=2) + "\n")
     print(json.dumps(summarize(list(data.values())), indent=2))
 

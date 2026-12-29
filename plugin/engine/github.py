@@ -2,9 +2,8 @@
 import json
 import subprocess
 
-from .project import command, require
+from .project import command, optional, require
 from .queue import Markdown, github_queue, same_repo
-
 
 BEGIN = "<!-- domestique:begin -->"
 END = "<!-- domestique:end -->"
@@ -34,13 +33,17 @@ class GitHub:
         pages = json.loads(self.api(path, "--paginate", "--slurp"))
         return [item for page in pages for item in page]
 
+    def landed(self, sha):
+        base = "refs/remotes/origin/" + self.cfg["base"]
+        return optional(self.root, "merge-base", sha, base) == sha
+
     def snapshot(self):
         info = json.loads(self.api())
         require(info["full_name"].lower() == self.repo.lower()
                 and info["default_branch"] == self.cfg["base"], "Repository or default branch changed")
         return github_queue(Markdown(self.root, self.cfg).snapshot(), self.cfg,
                             self.pages("/issues?state=all&per_page=100"),
-                            self.pages("/pulls?state=all&per_page=100"))
+                            self.pages("/pulls?state=all&per_page=100"), self.landed)
 
     def lookup(self, branch):
         owner = self.repo.split("/")[0]

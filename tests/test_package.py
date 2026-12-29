@@ -24,8 +24,8 @@ class Packaging(unittest.TestCase):
                 self.assertTrue((skill.parent / "../../domestique.py").is_file())
 
     def test_eval(self):
-        records = [dict(outcome="first", minutes=5, tokens=100),
-                   dict(outcome="abandoned", minutes=3)]
+        records = [{"outcome": "first", "minutes": 5, "tokens": 100},
+                   {"outcome": "abandoned", "minutes": 3}]
         result = summarize(records)
         self.assertEqual(result["minutes_per_accepted"], 8)
         self.assertIsNone(result["tokens_per_accepted"])

@@ -1,13 +1,13 @@
 """One queue model for Markdown-only and GitHub-backed projects."""
 import re
 from dataclasses import dataclass, field
-from graphlib import TopologicalSorter, CycleError
+from graphlib import CycleError, TopologicalSorter
 from typing import Protocol
 
 from .project import require
 
 KEY = r"[A-Z][A-Z0-9_]*-\d+"
-CLOSE = re.compile(r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s+#(\d+)\b", re.I)
+CLOSE = re.compile(r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s+#(\d+)\b", re.IGNORECASE)
 
 
 @dataclass
@@ -51,7 +51,7 @@ def rows(text):
         prefix = key.rsplit("-", 1)[0]
         after = [] if deps in ("", "-", "—", "–") else [d.strip() for d in deps.split(",")]
         after = [prefix + "-" + d if d.isdigit() else d for d in after]
-        manual = bool(re.match(r"(?:\*\*)?(?:bench|live|manual)\b", title, re.I))
+        manual = bool(re.match(r"(?:\*\*)?(?:bench|live|manual)\b", title, re.IGNORECASE))
         status = cells[4].lower() if len(cells) > 4 else ""
         require(status in ("", "open", "done", "blocked", "in progress", "manual"),
                 f"Unknown status for {key}")
@@ -82,11 +82,23 @@ class Markdown:
 
 
 def issue_key(issue):
-    match = re.match(rf"^\[({KEY})\](?:\s|$)", issue["title"], re.I)
+    match = re.match(rf"^\[({KEY})\](?:\s|$)", issue["title"], re.IGNORECASE)
     return match[1].upper() if match else "#" + str(issue["number"])
 
 
-def github_queue(tickets, cfg, issues, pulls):
+def matches_pull(pr, ticket, cfg):
+    if pr["base"]["ref"] != cfg["base"]:
+        return False
+    body = pr.get("body") or ""
+    if str(ticket.number) in CLOSE.findall(body):
+        return True
+    if pr["head"]["ref"] == ticket.branch and same_repo(pr, cfg):
+        return True
+    return bool(re.match(rf"^\[{re.escape(ticket.key)}\]\s", pr.get("title", ""), re.IGNORECASE)
+                and re.search(rf"\bRefs\s+#{ticket.number}\b", body, re.IGNORECASE))
+
+
+def github_queue(tickets, cfg, issues, pulls, landed=None):
     manual = {s.casefold() for s in cfg["manual_labels"]}
     blocked = {s.casefold() for s in cfg["blocked_labels"]}
     ordered = bool(tickets)
@@ -106,21 +118,24 @@ def github_queue(tickets, cfg, issues, pulls):
         t.manual |= bool(labels & manual)
         body = issue.get("body") or ""
         t.details = (t.details + "\n" + body).strip()
-        deps = re.search(r"^(?:#+\s*)?(?:dependencies|depends on)\s*:\s*([^\n]+)", body, re.I | re.M)
+        deps = re.search(r"^(?:#+\s*)?(?:dependencies|depends on)\s*:\s*([^\n]+)", body, re.IGNORECASE | re.MULTILINE)
         if not deps:
             deps = re.search(r"^##[ \t]+Dependencies[ \t]*\r?\n(.*?)(?=^#{1,6}[ \t]|\Z)",
-                             body, re.M | re.S | re.I)
+                             body, re.MULTILINE | re.DOTALL | re.IGNORECASE)
         if deps:
-            for dep in re.findall(rf"{KEY}|#\d+", deps[1], re.I):
+            for dep in re.findall(rf"{KEY}|#\d+", deps[1], re.IGNORECASE):
                 dep = by_number.get(dep, dep.upper())
                 if dep not in t.after:
                     t.after.append(dep)
-        related = [p for p in pulls if p["base"]["ref"] == cfg["base"]
-                   and (str(t.number) in CLOSE.findall(p.get("body") or "")
-                        or (p["head"]["ref"] == t.branch and same_repo(p, cfg)))]
+        related = [p for p in pulls if matches_pull(p, t, cfg)]
+        direct = re.search(r"^Implemented in https://github\.com/" + re.escape(cfg["repository"])
+                           + r"/commit/([0-9a-f]{40})\b", body, re.MULTILINE)
+        merged = any(p["merged_at"] for p in related)
+        if direct and landed and not merged and issue["state"] == "closed":
+            merged = landed(direct[1])
         opened = [p for p in related if p["state"] == "open"]
         t.done = issue["state"] == "closed" and (
-            bool(labels & {"verified"}) if t.manual else any(p["merged_at"] for p in related))
+            bool(labels & {"verified"}) if t.manual else merged)
         if issue["state"] == "closed" and not t.done:
             t.reason = "closed without verification" if t.manual else "closed without merge evidence"
         elif labels & blocked or (issue.get("assignees") and not opened):

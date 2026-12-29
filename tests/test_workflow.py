@@ -40,8 +40,7 @@ def pull(n, merged=False):
 
 class Queue(unittest.TestCase):
     def setUp(self):
-        self.cfg = dict(base="main", repository="demo/example",
-                        manual_labels=["manual"], blocked_labels=["blocked"])
+        self.cfg = {"base": "main", "repository": "demo/example", "manual_labels": ["manual"], "blocked_labels": ["blocked"]}
 
     def test_modes(self):
         for args in ([], ["--until-blocked"], ["--count", "4"], ["XX-01", "#4"]):
@@ -95,6 +94,17 @@ class Queue(unittest.TestCase):
         self.assertFalse(select(q, opts(), set(), [])["eligible"])
         self.assertEqual(select(q, opts("#8"), set(), [])["eligible"], ["XX-08"])
 
+    def test_explicit_merge_evidence(self):
+        closed = issue(1, state="closed")
+        ref = {**pull(1, True), "title": "[XX-01] Change", "body": "Refs #1"}
+        self.assertTrue(github_queue({}, self.cfg, [closed], [ref])["XX-01"].done)
+        ref["title"] = "[XX-02] Related change"
+        self.assertFalse(github_queue({}, self.cfg, [closed], [ref])["XX-01"].done)
+        closed["body"] = "Implemented in https://github.com/demo/example/commit/" + "a" * 40
+        for reachable in (True, False):
+            q = github_queue({}, self.cfg, [closed], [], lambda sha: reachable)
+            self.assertEqual(q["XX-01"].done, reachable)
+
     def test_partial_revision(self):
         previous = update_body("Reviewer notes", "Closes #7") + "\\nFollow-up"
         revised = update_body(previous, "Refs #7")
@@ -137,8 +147,8 @@ class Repo(unittest.TestCase):
 
     def test_config(self):
         self.assertEqual(configure(self.root, self.proposal, False), "unchanged")
-        for override in (dict(schema=2), dict(documents=["../config.json"]), dict(checks=[]),
-                         dict(allow_drafts=True), dict(checks=["echo one"]), dict(extra=True)):
+        for override in ({"schema": 2}, {"documents": ["../config.json"]}, {"checks": []},
+                         {"allow_drafts": True}, {"checks": ["echo one"]}, {"extra": True}):
             with self.assertRaises(ValueError):
                 validate(self.root, {**self.cfg, **override})
 

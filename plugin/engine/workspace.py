@@ -86,7 +86,7 @@ def verify(path, task, checks):
     for args in checks:
         with tempfile.TemporaryFile() as log:
             try:
-                code = subprocess.run(args, cwd=path, stdin=subprocess.DEVNULL, stdout=log,
+                code = subprocess.run(args, cwd=path, check=False, stdin=subprocess.DEVNULL, stdout=log,
                                       stderr=subprocess.STDOUT, timeout=900).returncode
             except (OSError, subprocess.TimeoutExpired) as exc:
                 return {"passed": False, "checks": results, "failure": str(exc)}
