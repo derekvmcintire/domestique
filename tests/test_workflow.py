@@ -327,6 +327,122 @@ class Repo(unittest.TestCase):
         self.assertEqual((self.root / "mine").read_text(), "untouched")
         self.assertEqual(git(self.root, "branch", "--show-current"), "main")
 
+    def test_selected_batch_resumes_revised_list_and_waits_for_dependencies(self):
+        cfg = self.no_backlog()
+        self.proposal.write_text(json.dumps(cfg))
+        configure(self.root, self.proposal, True)
+        git(self.root, "remote", "add", "origin", str(self.root.parent / "unavailable.git"))
+        first = {"title": "Set up synthetic fixture", "instructions": "Synthetic first instructions",
+                 "after": []}
+        second = {"id": "SECOND", "title": "Check the fixture", "instructions": "Synthetic second instructions",
+                  "after": []}
+        third = {"id": "THIRD", "title": "Document the check", "instructions": "Synthetic third instructions",
+                 "after": ["SECOND"]}
+        payload = json.dumps([first, second, third]).encode()
+        preview = json.loads(self.cli("batch", "--plan", input=payload).stdout)
+        self.assertEqual(preview["order"], ["ITEM-1", "SECOND", "THIRD"])
+        self.assertEqual(preview["next"], "ITEM-1")
+        self.assertEqual(preview["skipped"]["THIRD"], "needs SECOND")
+        self.assertFalse(self.run.store.exists())
+        result = self.cli("batch", input=payload)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        started = json.loads(result.stdout)
+        run = started["run"]
+        evidence = self.root.parent / "evidence.md"
+        evidence.write_text("Reviewed")
+        finish = ("finish", run, "--reviewed", str(evidence))
+        self.assertEqual(started["ticket"]["key"], "ITEM-1")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli(*finish).returncode, 0)
+        following = json.loads(self.cli("next", run).stdout)
+        self.assertEqual(following["ticket"]["key"], "SECOND")
+        path = Path(following["workspace"]["path"])
+        (path / "change").write_text("Preserve this edit")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+
+        second["instructions"] = "Revised synthetic instructions"
+        revised = json.dumps([second, third]).encode()
+        review = json.loads(self.cli("batch", "--resume", run, "--plan", input=revised).stdout)
+        self.assertEqual(review["changes"]["SECOND"], ["instructions"])
+        self.assertTrue(review["active_changed"])
+        self.assertEqual(review["skipped"]["THIRD"], "needs SECOND")
+        self.assertEqual(self.cli("batch", "--resume", run, input=revised).returncode, 2)
+        update = self.cli("batch", "--resume", run, "--accept-active-changes", input=revised)
+        self.assertEqual(update.returncode, 0, update.stderr)
+        active = json.loads(self.cli("status", run).stdout)["active"]
+        self.assertEqual(active["path"], str(path))
+        self.assertEqual((path / "change").read_text(), "Preserve this edit")
+        self.assertNotIn(b"Revised synthetic instructions", self.cli("status", run).stdout)
+        self.assertEqual(json.loads(self.cli("batch-item", run).stdout)["instructions"],
+                         second["instructions"])
+        self.assertIn(b"Verify the current selected item", self.cli(*finish).stderr)
+
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli(*finish).returncode, 0)
+        self.assertEqual(json.loads(self.cli("next", run).stdout)["ticket"]["key"], "THIRD")
+        state = json.loads(self.cli("status", run).stdout)
+        self.assertEqual(state["attempted"], ["ITEM-1", "SECOND", "THIRD"])
+        self.assertEqual([task["key"] for task in state["outcomes"]], ["ITEM-1", "SECOND"])
+        self.assertEqual(read_config(self.root), cfg)
+
+    def test_selected_batch_partial_completion_keeps_dependency_blocked(self):
+        items = [{"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []},
+                 {"id": "SECOND", "title": "Second", "instructions": "Synthetic second", "after": ["FIRST"]}]
+        started = json.loads(self.cli("batch", input=json.dumps(items).encode()).stdout)
+        run = started["run"]
+        evidence = self.root.parent / "evidence.md"
+        evidence.write_text("Reviewed with one missing criterion")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli("finish", run, "--reviewed", str(evidence), "--partial").returncode, 0)
+        result = json.loads(self.cli("next", run).stdout)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["skipped"]["SECOND"], "needs FIRST")
+
+    def test_selected_batch_checks_completion_against_current_definition(self):
+        items = [{"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []},
+                 {"id": "SECOND", "title": "Second", "instructions": "Synthetic second", "after": ["FIRST"]},
+                 {"id": "THIRD", "title": "Third", "instructions": "Synthetic third", "after": ["SECOND"]}]
+        started = json.loads(self.cli("batch", input=json.dumps(items).encode()).stdout)
+        run = started["run"]
+        evidence = self.root.parent / "evidence.md"
+        evidence.write_text("Reviewed")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli("finish", run, "--reviewed", str(evidence)).returncode, 0)
+        self.assertEqual(json.loads(self.cli("next", run).stdout)["ticket"]["key"], "SECOND")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli("finish", run, "--reviewed", str(evidence)).returncode, 0)
+        reviewed = self.run.store / "batches" / (run + ".json")
+        entries = json.loads(reviewed.read_text())
+        entries["FIRST"]["instructions"] = "Synthetic revision committed concurrently"
+        reviewed.write_text(json.dumps(entries))
+        result = json.loads(self.cli("next", run).stdout)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["skipped"]["THIRD"], "needs SECOND")
+
+    def test_selected_batch_preview_checks_dependencies_and_identity(self):
+        first = {"id": "FIRST", "title": "First fixture", "instructions": "Synthetic first", "after": []}
+        second = {"id": "SECOND", "title": "Second fixture", "instructions": "Synthetic second",
+                  "after": ["FIRST"]}
+        missing = json.dumps([first, {**second, "after": ["UNKNOWN"]}]).encode()
+        preview = json.loads(self.cli("batch", "--plan", input=missing).stdout)
+        self.assertEqual(preview["next"], "FIRST")
+        self.assertEqual(preview["unresolved"], ["UNKNOWN"])
+        self.assertEqual(preview["skipped"]["SECOND"], "needs UNKNOWN")
+        for payload, message in (
+            ([{**first, "after": ["SECOND"]}, second], b"Circular dependency"),
+            ([first, {**second, "id": "FIRST"}], b"Duplicate selected identity"),
+        ):
+            result = self.cli("batch", "--plan", input=json.dumps(payload).encode())
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(message, result.stderr)
+        self.assertFalse(self.run.store.exists())
+        started = json.loads(self.cli("batch", input=json.dumps([first, second]).encode()).stdout)
+        renamed = [{**first, "id": "OTHER"}, {**second, "after": ["OTHER"]}]
+        result = self.cli("batch", "--resume", started["run"], "--plan",
+                          input=json.dumps(renamed).encode())
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"Ambiguous selected item", result.stderr)
+
     def test_wait_keeps_active_ticket_and_requires_fresh_verification(self):
         first = self.run.begin(opts("--until-blocked"))
         path = Path(first["workspace"]["path"])

@@ -7,6 +7,10 @@ Use the installed [Domestique CLI](../../domestique.py). Resolve its absolute pa
 
 For queue work, run `dm start [IDs] [--next | --count N | --until-blocked] [--plan | --draft] [--resume | --revise]`. Use either named IDs or automatic selection. Quote GitHub numbers like '#86'. Pass only user-requested options. No arguments selects one ticket locally when a queue is configured. A batch never implies --draft. Resume or revise one named ticket at a time. If not configured, use setup-workflow. For --plan, report the preview and stop.
 
+## Selected batch
+
+For an explicitly selected list, use `--batch` and follow [selected batch intake and reconciliation](references/selected-batches.md).
+
 ## Pasted tasks
 
 In both hosts, use `--task` on the invocation line and put the task on subsequent lines. Only the invocation line can include the optional `--plan` or `--draft` flag. If the invocation has no task text, ask the user to paste it in the next message and treat that entire message as task text. With a no-backlog project and no arguments, ask for a task. Reject queue IDs and selection, resume and revision flags on the `--task` invocation line.

@@ -4,6 +4,7 @@ import subprocess
 import uuid
 from dataclasses import asdict
 
+from . import batch
 from . import workspace as ws
 from .github import GitHub
 from .project import git, require, save
@@ -48,6 +49,56 @@ class Run:
         require(self.data["id"] == run_id and self.cfg == self.data["config"],
                 "Run or project settings changed. Reconcile before resuming")
 
+        if self.data.get("batch"):
+            self.provider = self.selected_batch()
+
+    def selected_batch(self):
+        require(self.data.get("batch"), "Run is not a selected batch")
+        return batch.SelectedBatch(self.store / "batches" / (self.data["id"] + ".json"), self.data)
+
+    def prepare_batch(self, items, *, plan, updating, accept_active):
+        if not updating:
+            options = {"ids": [], "draft": False, "plan": False, "revise": False,
+                       "resume": False, "limit": None}
+            self.data = {"config": self.cfg, "options": options, "attempted": [], "outcomes": [],
+                         "active": None, "id": uuid.uuid4().hex, "batch": True}
+        batch_source = self.selected_batch()
+        previous = batch_source.entries() if updating else {}
+        completed = batch_source.completed(previous)
+        reviewed = batch.reconcile(items, previous, completed, namespace=self.data["id"], updating=updating)
+        changed = batch.changes(previous, reviewed)
+        active = self.data["active"]["key"] if self.data["active"] else None
+        active_changed = bool(set(changed.get(active, ())) - {"selected"})
+        tickets = batch.snapshot(reviewed, completed)
+        choices = select(tickets, self.data["options"], ws.branches(self.root),
+                         self.data["attempted"], "outside selected list")
+        overview = {**choices, "order": [ident for ident in reviewed if reviewed[ident]["selected"]],
+                    "added": [ident for ident in reviewed if ident not in previous],
+                    "active": active, "active_changed": active_changed, "changes": changed,
+                    "unresolved": sorted(tickets.keys() - reviewed.keys()),
+                    "run": self.data["id"] if updating else None,
+                    "next": choices["eligible"][0] if choices["eligible"] and not active else None}
+        if plan:
+            return overview
+        require(not active_changed or accept_active, "Review and accept the changed active item first")
+        if not updating:
+            git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
+        save(batch_source.path, reviewed)
+        self.provider = batch_source
+        if updating:
+            return overview
+        self.save()
+        return self.pick()
+
+    def batch_item(self, ident=None):
+        source = self.selected_batch()
+        if ident is None:
+            active, _ = self.current()
+            ident = active["key"]
+        entries = source.entries()
+        require(ident in entries, "No selected item with that identity")
+        return batch.task_fields(entries[ident])
+
     def save(self):
         save(self.store / "runs" / (self.data["id"] + ".json"), self.data)
         task = self.data["active"]
@@ -76,7 +127,8 @@ class Run:
         direct = data.get("task_key")
         if direct and data["attempted"]:
             return {"complete": True, "outcomes": data["outcomes"]}
-        remote_base = opts["draft"] or (not direct and self.cfg["provider"] == "github")
+        ordinary_queue = not (direct or data.get("batch"))
+        remote_base = opts["draft"] or (ordinary_queue and self.cfg["provider"] == "github")
         if remote_base and not opts["plan"]:
             if opts["draft"] and (direct or self.cfg["provider"] != "github"):
                 self.delivery.check_repository()
@@ -140,7 +192,12 @@ class Run:
         task.pop("need", None)
         task["phase"] = "working"
         self.save()
+        source = self.selected_batch() if self.data.get("batch") else None
+        revision = source.revision(task["key"]) if source else None
         results = ws.verify(path, task, self.cfg["checks"])
+        if source and results["passed"]:
+            require(revision == source.revision(task["key"]), "Selected item changed during verification")
+            task["batch_revision"] = revision
         self.save()
         return results
 
@@ -160,6 +217,9 @@ class Run:
         require(evidence.strip(), "Supply acceptance evidence after review")
         require(task["phase"] == "verified" and task["fingerprint"] == ws.fingerprint(path),
                 "Verify the current changes first")
+        if self.data.get("batch"):
+            revision = self.selected_batch().revision(task["key"])
+            require(task.get("batch_revision") == revision, "Verify the current selected item first")
         task.update(evidence=evidence, partial=partial)
         if not draft:
             task["phase"] = "local"
