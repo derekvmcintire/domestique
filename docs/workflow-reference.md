@@ -36,6 +36,24 @@ Run the engine from the original checkout. In these examples, `DM` is the absolu
 - The agent requests draft delivery at both start (or resume) and finish. It reviews the diff and supplies sanitized evidence for the PR. Domestique leaves merging to you.
 - If publication was interrupted, check the remote branch and PR before retrying. Run records and worktrees live under `domestique/runs` and `domestique/trees` in the common Git directory. A verified draft can release a newly created, clean worktree. Ignored files prevent cleanup. Preserve local edits before removing a worktree manually.
 
+## Implementation handoff examples
+
+These sample tickets illustrate the risk classification in the start-work skill. The run IDs, base revisions, files, and tests are synthetic. The same agent handles either class today.
+
+### Routine · Clarify a skipped-ticket label
+
+- **Work item.** DEMO-1, run `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, worktree `.git/domestique/trees/demo-1`, base `1111111111111111111111111111111111111111`. The copy change uses an established label mapping and has a focused assertion.
+- **Acceptance.** The skipped row displays “Skipped” and keeps its existing reason. Completed rows and rows with a missing reason render as before.
+- **Scope.** Own `ui/queue_labels.py` and `tests/test_queue_labels.py`. Follow the repository test instructions and the existing completed-row label mapping. Change the displayed string only. Queue state, sorting and transitions are outside this ticket.
+- **Verification and escalation.** Run `python3 -m unittest discover -s tests -p test_queue_labels.py -q` and the configured suite. Reassess if the label is also a persisted value or an API contract.
+
+### High risk · Restore a session after reconnect
+
+- **Work item.** DEMO-2, run `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, worktree `.git/domestique/trees/demo-2`, base `2222222222222222222222222222222222222222`. A change crosses persisted session state and trainer control. An incorrect restore can apply a stale target. This is a candidate for a stronger model.
+- **Acceptance.** Current sessions restore their saved progress once after reconnect. An expired session or a repeated reconnect leaves trainer output idle until the normal confirmation step.
+- **Scope.** Own `session/recovery.py`, `trainer/controller.py`, and `tests/test_recovery.py`. Follow the existing explicit-start gate and fake-trainer test precedent. Retain the storage schema and command protocol. Firmware changes and live hardware testing are outside scope.
+- **Verification and escalation.** Run `python3 -m unittest discover -s tests -p test_recovery.py -q` with the fake trainer and run the configured suite. Ask one focused question if the persisted session validity rules or the safe reconnect behavior remain unresolved.
+
 ## Plugin maintenance
 
 | Action | Codex | Claude Code |
