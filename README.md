@@ -29,7 +29,7 @@ Open the project and run **`$setup-workflow`** in Codex or **`/domestique:setup-
 
 1. **Domestique reads the project.** It looks at existing instructions, branches, test scripts and CI configuration. Discovery does not run your scripts.
 2. **You settle the open choices, one question at a time.** Domestique recommends an answer and explains what it changes. It skips choices your project already settles.
-   - Where does work come from — GitHub Issues, a GitHub Project, a Markdown backlog or tasks you paste into chat?
+   - Where does work come from — GitHub Issues, a GitHub Project, Jira Cloud, a Markdown backlog or tasks you paste into chat?
    - Which branch should work start from, and which project documents should the agent follow?
    - Which tickets need a human or should wait?
    - Which commands should pass in a fresh worktree?
@@ -76,7 +76,8 @@ Setup writes `.workflow/config.json` for you. This example uses a local Markdown
 
 | Setting | What it controls |
 |---|---|
-| `provider`, `backlog` | The work source. Use `markdown` with a backlog path, `github` for issues, or `none` with an empty path for pasted tasks. |
+| `provider`, `backlog` | The work source. Use `markdown` with a backlog path, `github` for issues, `jira` for Jira Cloud, or `none` with an empty path for pasted tasks. |
+| `jira` | [Jira Cloud queue settings](docs/workflow-reference.md#jira-cloud) when `provider` is `jira`. |
 | `github_project` | Optional board URL for the `github` provider. Leave `backlog` empty to use the board. |
 | `base`, `repository` | The starting branch and GitHub `owner/repo`. For GitHub queues or drafts, use the default branch and a repository matching `origin`. |
 | `documents` | Project files the agent should read, such as coding standards. |

@@ -6,6 +6,7 @@ from dataclasses import asdict
 
 from . import workspace as ws
 from .github import GitHub
+from .jira import Jira
 from .project import git, require, save
 from .queue import Markdown, Provider, Ticket, select
 
@@ -21,9 +22,14 @@ class Run:
             self.provider = provider or GitHub(root, cfg)
             self.delivery = delivery or self.provider
         else:
-            self.provider = provider or Markdown(root, cfg)
+            self.provider = provider or (Jira(cfg) if cfg["provider"] == "jira" else Markdown(root, cfg))
             if cfg["allow_drafts"] and self.delivery is None:
                 self.delivery = GitHub(root, cfg)
+
+    def snapshot(self, keys=()):
+        if isinstance(self.provider, Jira):
+            return self.provider.snapshot(keys)
+        return self.provider.snapshot()
 
     def begin(self, options, task_text=None, *, task_key=None):
         require(not options["draft"] or self.cfg["allow_drafts"],
@@ -85,8 +91,9 @@ class Run:
         if direct:
             ticket = Ticket(direct, "Direct task")
         else:
-            tickets = self.provider.snapshot()
-            outside = "outside project queue" if "github_project" in self.cfg else "outside backlog"
+            tickets = self.snapshot(opts["ids"])
+            project_queue = "github_project" in self.cfg or self.cfg["provider"] == "jira"
+            outside = "outside project queue" if project_queue else "outside backlog"
             choices = select(tickets, opts, ws.branches(self.root), data["attempted"], outside)
             if opts["plan"]:
                 return choices
@@ -96,7 +103,15 @@ class Run:
             ticket = tickets[choices["eligible"][0]]
         record = self.store / (ticket.branch.split("/")[1] + ".json")
         prior = json.loads(record.read_text()) if record.is_file() else None
-        require(not opts["revise"] or ticket.pr, "Revision requires an existing open PR")
+        expected_pr = ticket.pr
+        if opts["revise"] and self.cfg["provider"] == "jira" and not direct:
+            require(self.delivery is not None, "Jira revision requires GitHub delivery")
+            if not opts["draft"]:
+                self.delivery.check_repository()
+            jira_pr = self.delivery.lookup(ticket.branch)
+            require(jira_pr, "Revision requires an existing open draft PR")
+            expected_pr = jira_pr["html_url"]
+        require(not opts["revise"] or expected_pr, "Revision requires an existing open PR")
         if ticket.pr:
             if self.delivery is None:
                 raise ValueError("Current provider cannot inspect a PR")
@@ -110,6 +125,8 @@ class Run:
         if task_text is not None:
             save(self.instructions_path(), {"instructions": task_text})
         task["run"] = data["id"]
+        if expected_pr:
+            task["expected_pr"] = expected_pr
         data["active"] = task
         data["attempted"].append(ticket.key)
         self.save()
@@ -171,7 +188,7 @@ class Run:
             self.delivery.check_repository()
             ticket = Ticket(task["key"], "Direct task")
         else:
-            tickets = self.provider.snapshot()
+            tickets = self.snapshot((task["key"],))
             ticket = tickets[task["key"]]
             require(all(tickets[d].done for d in ticket.after), "Dependencies changed during work")
             require(ticket.number == task["number"] and not ticket.manual and not ticket.done
@@ -183,7 +200,8 @@ class Run:
         branch = task["branch"]
         prior = self.delivery.lookup(branch)
         remote = ws.remote_sha(self.root, branch)
-        require(not ticket.pr or (prior and prior["html_url"] == ticket.pr), "Different PR now owns ticket")
+        for expected in (task.get("expected_pr"), ticket.pr):
+            require(not expected or (prior and prior["html_url"] == expected), "Different PR now owns ticket")
         require(not prior or (prior["head"]["sha"] == remote and
                               self.data["options"]["resume"]), "Unexpected PR or remote head")
         require(not remote or self.data["options"]["resume"], "Unexpected remote branch")
@@ -191,8 +209,12 @@ class Run:
             require(remote == task["start"] or (self.data["options"]["resume"] and
                     ws.git(path, "merge-base", remote, task["start"]) == remote),
                     "Remote branch changed")
-        title = (ticket.title if self.data.get("task_key") else
-                 f"{ticket.key} {ticket.title}".splitlines()[0][:100].strip())
+        if ticket.url:
+            title = ticket.key
+        elif self.data.get("task_key"):
+            title = ticket.title
+        else:
+            title = f"{ticket.key} {ticket.title}".splitlines()[0][:100].strip()
         sha = ws.commit(path, task, title)
         task.update(sha=sha, phase="committed")
         self.save()
@@ -204,6 +226,8 @@ class Run:
         if ticket.number:
             link = "Refs" if partial else "Closes"
             body += f"\n\n{link} #{ticket.number}"
+        elif ticket.url:
+            body += f"\n\nJira issue [{ticket.key}]({ticket.url})"
         url = self.delivery.publish(branch, sha, title, body)
         task.update(phase="published", url=url)
         result = self.conclude()

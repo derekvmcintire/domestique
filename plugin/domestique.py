@@ -76,7 +76,7 @@ def execute(args):
     runner = Run(root, cfg)
     if args.action == "doctor":
         return {**doctor(root, cfg), "provider": cfg["provider"],
-                "tickets": len(runner.provider.snapshot())}
+                "tickets": len(runner.snapshot())}
     if args.action == "start":
         selection = options(args)
         if args.task_stdin:

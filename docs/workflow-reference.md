@@ -13,6 +13,29 @@
 - **Human verification.** Backlog outcomes prefixed with `Bench`, `Live` or `Manual`, and issues with configured manual labels, reserve work for humans. A closed manual issue needs a human-applied `verified` label.
 - **Work already claimed or blocked.** Blocked labels, assignments, existing branches and open PRs can exclude tickets from automatic selection. Resume requires a matching Domestique record. Reconcile unrelated branches or PRs manually.
 
+## Jira Cloud
+
+Set `provider` to `jira`, leave `backlog` empty, and omit `github_project`. Add the `jira` object to your existing workflow configuration.
+
+```json
+{
+  "site": "https://example.atlassian.net",
+  "project": "DEMO",
+  "order": "priority",
+  "ready_statuses": ["10001"],
+  "accepted_statuses": ["10002"],
+  "dependency_type": "10000",
+  "dependency_direction": "inwardIssue",
+  "acceptance_field": "customfield_10001"
+}
+```
+
+- Use a Jira Cloud site address. Create a host-specific `machine example.atlassian.net` entry in your private `~/.netrc` with your Atlassian email as `login` and an unscoped Atlassian API token as `password`. Make the file readable only by you. Accounts need permission to see the project or filter, all queue issues, and their prerequisite issues. Jira responses are limited to the account's visibility. [Atlassian API token authentication](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/)
+- Choose a project key or replace `project` with a numeric saved `filter` ID in a string. Automatic selection uses that scope and orders by Jira priority (`priority`) or creation time (`oldest` or `newest`), then by issue key. A named Jira key can be used independently of the filter.
+- Supply the Jira IDs for ready and accepted statuses and for the dependency link type. Use the API link end that points to the prerequisite. A standard Blocks link uses `inwardIssue` for “is blocked by.” A prerequisite must reach an accepted status. A manual prerequisite also needs a human-applied `verified` label. Unavailable prerequisites returned by Jira block dependent work. [Jira issue linking](https://developer.atlassian.com/cloud/jira/platform/issue-linking-model/)
+- An optional `acceptance_field` selects a Jira text custom field. The queue excludes assigned issues and those with configured manual or blocked labels.
+- Use `$start-work DEMO-42` in Codex or `/domestique:start-work DEMO-42` in Claude Code. The same preview, batch, and resume options apply. Set up GitHub delivery separately to use `--draft` or revise an existing draft. Draft PRs use the Jira key as the title and link to the issue. Jira is accessed read-only.
+
 ## Pasted tasks
 
 - Put `--plan` or `--draft` on the `$start-work --task` invocation line. Everything pasted on later lines is task text, including issue numbers and flags.

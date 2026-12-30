@@ -1,16 +1,20 @@
+import io
 import json
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugin"
 sys.path.insert(0, str(PLUGIN))
 from domestique import options, parser
 from engine.github import GitHub, update_body
+from engine.jira import Jira, JiraError
 from engine.project import configure, discover, git, read_config, validate
 from engine.queue import Markdown, github_queue, graph, rows, select
 from engine.run import Run
@@ -23,6 +27,42 @@ BACKLOG = """| Ticket | After | Outcome | References | Status |
 | XX-03 | — | **Live.** Manual only | | open |
 | XX-04 | — | Independent | | open |
 """
+
+
+JIRA = {"site": "https://example.atlassian.net", "project": "DEMO", "order": "priority",
+        "ready_statuses": ["1"], "accepted_statuses": ["2"], "dependency_type": "10000",
+        "dependency_direction": "inwardIssue", "acceptance_field": "customfield_10001"}
+
+
+def jira_issue(key, *, status="1", labels=(), after=(), **fields):
+    links = [{"type": {"id": "10000"}, "inwardIssue": {"key": dependency}} for dependency in after]
+    return {"key": key, "fields": {"status": {"id": status}, "summary": "Synthetic Jira issue",
+                                   "labels": list(labels), "assignee": None, "issuelinks": links,
+                                   **fields}}
+
+
+def jira_api(pages=(), issues=None, responses=None):
+    pages = iter(pages)
+    issues = issues or {}
+    data = {"myself": {"active": True, "accountId": "synthetic"},
+            "issueLinkType/10000": {"id": "10000"},
+            "mypermissions": {"permissions": {"BROWSE_PROJECTS": {"havePermission": True}}},
+            "project/DEMO": {"key": "DEMO"}, "filter/123": {"id": "123"},
+            "status": [{"id": "1"}, {"id": "2"}], "field": [{"id": "customfield_10001"}]}
+    data.update(responses or {})
+
+    def request(endpoint, **params):
+        if endpoint == "search/jql":
+            result = next(pages)
+        elif endpoint.startswith("issue/"):
+            result = issues[endpoint.split("/")[1]]
+        else:
+            result = data[endpoint]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    return request
 
 
 def opts(*args):
@@ -170,6 +210,106 @@ class Queue(unittest.TestCase):
                 patch.object(api, "api", side_effect=ValueError("timeout")) as write:
             self.assertEqual(api.publish("branch", "abc", "title", "text"), "url")
             self.assertEqual(write.call_count, 1)
+
+
+class JiraQueue(unittest.TestCase):
+    def setUp(self):
+        self.cfg = {"jira": JIRA, "manual_labels": ["manual"], "blocked_labels": ["blocked"]}
+        self.jira = Jira(self.cfg)
+
+    def test_pages_read_fresh_external_prerequisites_and_normalize_fields(self):
+        adf = {"type": "doc", "content": [{"type": "paragraph", "content": [
+            {"type": "text", "text": "Synthetic description",
+             "marks": [{"type": "link", "attrs": {"href": "https://example.org/requirement"}}]}
+        ]}]}
+        dependent = jira_issue("DEMO-1", after=["OTHER-1"], description=adf,
+                               customfield_10001="Synthetic acceptance")
+        owned = jira_issue("DEMO-2", assignee={"accountId": "synthetic"})
+        blocked = jira_issue("DEMO-3", labels=["blocked"])
+        first = {"issues": [dependent], "isLast": False, "nextPageToken": "cursor"}
+        last = {"issues": [owned, jira_issue("DEMO-4"), blocked], "isLast": True}
+        prerequisite = jira_issue("OTHER-1", status="2", labels=["manual", "verified"])
+        for reply, eligible in ((prerequisite, ["DEMO-1", "DEMO-4"]),
+                                (jira_issue("OTHER-1", status="2", labels=["manual"]), ["DEMO-4"]),
+                                (JiraError(403, "denied"), ["DEMO-4"])):
+            with self.subTest(eligible=eligible):
+                with patch.object(self.jira, "api", side_effect=jira_api(
+                        [first, last], {"OTHER-1": reply})) as api:
+                    tickets = self.jira.snapshot()
+                calls = [call.kwargs for call in api.call_args_list if call.args[0] == "search/jql"]
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[1]["nextPageToken"], "cursor")
+                self.assertIn("ORDER BY priority DESC, key ASC", calls[0]["jql"])
+                self.assertEqual(select(tickets, opts("--until-blocked"), set(), [])["eligible"],
+                                 eligible)
+                self.assertIn("https://example.org/requirement", tickets["DEMO-1"].details)
+                self.assertIn("Synthetic acceptance", tickets["DEMO-1"].details)
+                self.assertEqual(tickets["DEMO-1"].url, "https://example.atlassian.net/browse/DEMO-1")
+
+    def test_prerequisite_status_is_refreshed_before_unlocking(self):
+        dependent = jira_issue("DEMO-1", after=["DEMO-2"])
+        stale = jira_issue("DEMO-2", status="2")
+        current = jira_issue("DEMO-2", status="1")
+        page = {"issues": [dependent, stale], "isLast": True}
+        with patch.object(self.jira, "api", side_effect=jira_api([page], {"DEMO-2": current})):
+            tickets = self.jira.snapshot()
+        self.assertEqual(select(tickets, opts("--until-blocked"), set(), [])["eligible"], ["DEMO-2"])
+
+    def test_named_queue_rejects_cycles_and_unknown_dependency_end(self):
+        issue = jira_issue("DEMO-1", after=["OTHER-1"])
+        cycle = jira_issue("OTHER-1", after=["DEMO-1"])
+        with patch.object(self.jira, "api", side_effect=jira_api(
+                issues={"DEMO-1": issue, "OTHER-1": cycle})), \
+                self.assertRaisesRegex(ValueError, "Circular dependency"):
+            self.jira.snapshot(["DEMO-1"])
+        issue["fields"]["issuelinks"][0]["inwardIssue"] = {}
+        with patch.object(self.jira, "api", side_effect=jira_api(issues={"DEMO-1": issue})), \
+                self.assertRaisesRegex(ValueError, "omitted a dependency key"):
+            self.jira.snapshot(["DEMO-1"])
+
+    def test_rejects_partial_duplicate_or_interrupted_pages(self):
+        item = jira_issue("DEMO-1")
+        first = {"issues": [item], "isLast": False, "nextPageToken": "cursor"}
+        for reply, message in (
+            ({"issues": [item], "isLast": True}, "Duplicate Jira issue"),
+            ({"issues": [], "isLast": False, "nextPageToken": "cursor"}, "incomplete pagination"),
+            ({"issues": [], "isLast": False}, "incomplete pagination"),
+            (ValueError("interrupted"), "interrupted"),
+        ):
+            with self.subTest(message=message), \
+                    patch.object(self.jira, "api", side_effect=jira_api([first, reply])), \
+                    self.assertRaisesRegex(ValueError, message):
+                self.jira.snapshot()
+
+    def test_http_failures_do_not_return_credentials_or_error_payloads(self):
+        for error, message in (
+            (HTTPError("", 401, "", {}, io.BytesIO(b"raw response")), "authentication failed"),
+            (HTTPError("", 403, "", {}, io.BytesIO()), "permission denied"),
+            (HTTPError("", 429, "", {}, io.BytesIO()), "rate limit"),
+            (TimeoutError(), "unavailable"),
+            (IncompleteRead(b""), "interrupted"),
+        ):
+            with self.subTest(message=message):
+                with patch.object(self.jira, "authorization", return_value="Basic synthetic"), \
+                        patch.object(self.jira.opener, "open", side_effect=error) as request, \
+                        self.assertRaisesRegex(ValueError, message) as raised:
+                    self.jira.api("myself")
+                self.assertNotRegex(str(raised.exception), "synthetic|raw response")
+                self.assertEqual(request.call_args.args[0].get_method(), "GET")
+
+    def test_empty_filter_and_stale_configuration(self):
+        cfg = {**JIRA, "filter": "123"}
+        del cfg["project"]
+        jira = Jira({**self.cfg, "jira": cfg})
+        with patch.object(jira, "api", side_effect=jira_api([{"issues": [], "isLast": True}])) as api:
+            self.assertEqual(jira.snapshot(), {})
+            self.assertIn("filter = 123", api.call_args.kwargs["jql"])
+        with patch.object(jira, "api", side_effect=jira_api(responses={"status": [{"id": "1"}]})), \
+                self.assertRaisesRegex(ValueError, "statuses are missing"):
+            jira.snapshot()
+        with patch("engine.jira.netrc.netrc", side_effect=FileNotFoundError), \
+                self.assertRaisesRegex(ValueError, "Missing Jira email and API token"):
+            jira.snapshot()
 
 
 class Repo(unittest.TestCase):
@@ -322,6 +462,72 @@ class Repo(unittest.TestCase):
         body = publish.call_args.args[3]
         self.assertIn("Reviewed", body)
         self.assertNotRegex(body, r"Private text|#42|Closes|Refs")
+
+    def test_jira_config_local_preview_batch_and_resume(self):
+        cfg = {**self.cfg, "provider": "jira", "jira": JIRA, "backlog": ""}
+        validate(self.root, cfg)
+        for overrides in ({"site": "https://example.org"}, {"filter": "1"},
+                          {"accepted_statuses": ["1"]}, {"password": "synthetic"}):
+            with self.assertRaises(ValueError):
+                validate(self.root, {**cfg, "jira": {**JIRA, **overrides}})
+        first, second = jira_issue("DEMO-1"), jira_issue("DEMO-2")
+        page = {"issues": [first, second], "isLast": True}
+        runner = Run(self.root, cfg)
+        with patch.object(Jira, "api", side_effect=jira_api([page] * 4,
+                                                           {"DEMO-1": first})):
+            self.assertEqual(runner.begin(opts("--plan", "--next"))["eligible"], ["DEMO-1"])
+            self.assertFalse(runner.store.exists())
+            started = runner.begin(opts("--count", "2"))
+            path = Path(started["workspace"]["path"])
+            (path / "change").write_text("retain local edit")
+            self.assertTrue(runner.check()["passed"])
+            self.assertEqual(runner.finish("Reviewed", False, False)["phase"], "local")
+            self.assertEqual(runner.pick()["ticket"]["key"], "DEMO-2")
+            runner.conclude("deferred")
+            self.assertTrue(runner.pick()["complete"])
+            resumed = runner.begin(opts("DEMO-1", "--resume"))
+        self.assertEqual(resumed["workspace"]["path"], str(path))
+        self.assertEqual((path / "change").read_text(), "retain local edit")
+        with patch.object(Jira, "api", side_effect=AssertionError("direct task read Jira")):
+            direct = runner.begin(opts("--task-stdin"), "Synthetic direct task")
+        self.assertEqual(direct["ticket"]["title"], "Direct task")
+
+    def test_jira_draft_links_issue_and_revises_existing_pr(self):
+        remote = self.root.parent / "jira-delivery.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "provider": "jira", "jira": JIRA, "backlog": "", "allow_drafts": True}
+        issue = jira_issue("DEMO-1")
+        url = "https://example.org/pull/1"
+        with patch.object(Jira, "api", side_effect=jira_api(issues={"DEMO-1": issue})), \
+                patch.object(GitHub, "check_repository"), patch.object(GitHub, "lookup") as lookup, \
+                patch.object(GitHub, "publish", return_value=url) as publish, \
+                patch("engine.workspace.cleanup", return_value="Retained for test"):
+            lookup.return_value = None
+            runner = Run(self.root, cfg)
+            first = runner.begin(opts("DEMO-1", "--draft"))
+            path = Path(first["workspace"]["path"])
+            (path / "change").write_text("initial")
+            git(path, "add", "change")
+            self.assertTrue(runner.check()["passed"])
+            published = runner.finish("Reviewed", True, False)
+            self.assertIn("[DEMO-1](https://example.atlassian.net/browse/DEMO-1)",
+                          publish.call_args.args[3])
+            self.assertEqual(publish.call_args.args[2], "DEMO-1")
+            self.assertNotRegex(publish.call_args.args[3], "Closes|Refs|Synthetic Jira issue")
+            lookup.return_value = {"head": {"sha": published["sha"]}, "html_url": url}
+            revised = runner.begin(opts("DEMO-1", "--revise", "--draft"))
+            self.assertEqual(revised["workspace"]["path"], str(path))
+            (path / "change").write_text("revised")
+            git(path, "add", "change")
+            self.assertTrue(runner.check()["passed"])
+            lookup.return_value["html_url"] = "https://example.org/pull/2"
+            with self.assertRaisesRegex(ValueError, "Different PR now owns ticket"):
+                runner.finish("Revised", True, False)
+            lookup.return_value["html_url"] = url
+            successor = runner.finish("Revised", True, False)
+            self.assertEqual(git(remote, "rev-parse", first["workspace"]["branch"]), successor["sha"])
 
     def test_local_batch(self):
         (self.root / "mine").write_text("untouched")
