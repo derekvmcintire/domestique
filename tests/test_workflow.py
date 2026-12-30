@@ -110,6 +110,47 @@ class Queue(unittest.TestCase):
                          ["XX-04"])
         self.assertEqual(select(tickets, opts(), {"aw/xx-01"}, [])["eligible"], ["XX-04"])
 
+    def test_worked_breakdown_resolves_prerequisites_for_markdown_and_github(self):
+        example = (PLUGIN / "skills/work-breakdown/references/examples.md").read_text()
+        source, proposal = example.split("\n## Tracker proposal\n", maxsplit=1)
+        for private in ("PRIVATE-PLAN-TITLE", "PRIVATE-PLAN-LINK", "PRIVATE-PLAN-EXCERPT"):
+            self.assertIn(private, source)
+            self.assertNotIn(private, proposal)
+        self.assertIn("Afternoon repair with count 0", proposal)
+        self.assertIn("No sessions to export", proposal)
+        self.assertIn("Deferred pending maintainer decision", proposal)
+
+        prerequisites = ["EXPORT-01", "EXPORT-02"]
+        downstream = "EXPORT-03"
+        depends = re.search(r"^Depends on: #\d+, #\d+$", proposal, re.MULTILINE)
+        self.assertIsNotNone(depends)
+        for completed, expected in (
+            ([], prerequisites),
+            (prerequisites[:1], prerequisites[1:]),
+            (prerequisites[1:], prerequisites[:1]),
+            (prerequisites, [downstream]),
+        ):
+            tickets = graph(rows(proposal))
+            closed_numbers = []
+            issues = []
+            for number, key in enumerate([*prerequisites, downstream], start=101):
+                done = key in completed
+                tickets[key].done = done
+                issues.append(issue(number, title=f"[{key}] Synthetic export work",
+                                    body=depends.group() if key == downstream else "",
+                                    state="closed" if done else "open"))
+                if done:
+                    closed_numbers.append(number)
+            github = github_queue({}, self.cfg, issues, [pull(number, True) for number in closed_numbers])
+            for provider, queue in (("Markdown", tickets), ("GitHub", github)):
+                with self.subTest(provider=provider, completed=completed):
+                    self.assertEqual(queue[downstream].after, prerequisites)
+                    selected = select(queue, opts("--until-blocked"), set(), [])
+                    self.assertEqual(selected["eligible"], expected)
+                    if completed != prerequisites:
+                        missing = [key for key in prerequisites if key not in completed]
+                        self.assertEqual(selected["skipped"][downstream], "needs " + ", ".join(missing))
+
     def test_merge_evidence(self):
         for state, prs, ready in [("open", [pull(1)], False), ("closed", [], False),
                                   ("closed", [pull(1, True)], True)]:

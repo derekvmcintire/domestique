@@ -1,5 +1,11 @@
 # Workflow reference
 
+## Propose a queue from a reviewed brief
+
+Invoke `$work-breakdown` in Codex or `/domestique:work-breakdown` in Claude Code. Supply the reviewed brief and any backlog or ticket references. The skill maps requirements to existing work, new ticket drafts or deferrals. It identifies the first eligible item, independent work and prerequisite unlocks.
+
+Review the proposed Markdown backlog rows, GitHub issue drafts or self-contained task text before filing or starting work. For a dependent GitHub draft, file its prerequisites first and substitute their assigned issue numbers in `Depends on: #NUMBER` before filing it. Use approved, destination-appropriate requirement references when moving from a private brief to a broader tracker. [Worked breakdown](../plugin/skills/work-breakdown/references/examples.md)
+
 ## Queue rules
 
 - **Markdown.** Give each row a unique key, prerequisites and an outcome. Use full dependency keys or comma-separated numbers with the same prefix. References and status are optional. Mark accepted work `done` in the original checkout to unblock its dependents. See the [backlog template](../plugin/templates/backlog.md).
