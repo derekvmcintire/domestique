@@ -7,7 +7,13 @@ Use the installed [Domestique CLI](../../domestique.py). Resolve its absolute pa
 
 Run `dm discover` first. Start from existing configuration when present. Read the project's instructions and relevant manifests and CI jobs. Distinguish evidence from guesses. Never run detected commands during discovery.
 
-Ask **one question per turn**, with a recommendation and its consequence. Skip settled choices. Prioritize any unresolved item in this order.
+Ask **one unresolved decision per turn**. Use the host's native selectable choices when available. Otherwise present the same short, numbered choices in chat and accept a number or a written answer. Put the project-supported recommendation first and explain its effect. Label an optional Skip with its outcome. Wait for a selection before acting.
+
+For fresh setup, “Add a backlog?” offers “Set up a backlog” and “Skip and use pasted tasks.” Offer equivalent Skip choices for optional documents, conventions, integrations and draft setup. Skipping a backlog sets `provider: none` and an empty backlog. Skipping additional guidance leaves it unregistered. Skipping draft setup leaves `allow_drafts: false`. Use applicable project instructions throughout. An ordinary Skip settles the step immediately. On a rerun, Skip keeps that step's existing settings and files, including enabled integrations and draft permission. Start proposals from the saved config.
+
+If a chosen integration needs missing information or access, offer “Supply the missing detail” and “Defer this integration.” For deferral, keep an existing usable source or offer a local Markdown queue or pasted tasks, retain applicable checks, and omit incomplete integration settings from the proposal. If the maintainer deliberately defers a consequential convention, offer to save a short condition for revisiting it in approved guidance. An ordinary Skip needs no note or follow-up question. See the [setup walkthroughs](references/setup-choices.md).
+
+Skip settled choices. Prioritize the remaining decisions in this order.
 
 1. Which source defines work? Choose GitHub Issues with optional Markdown ordering and prerequisites, a GitHub Project, Jira Cloud, a local Markdown queue, or no backlog (`provider: none`, with an empty `backlog` path) for pasted tasks. For a Project, use `provider: github`, an empty `backlog`, and set `github_project` to the board URL through `/projects/NUMBER`. Confirm the base branch when origin/HEAD is missing. Keep issue state authoritative for GitHub.
 

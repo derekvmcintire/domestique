@@ -462,6 +462,37 @@ class Repo(unittest.TestCase):
         self.assertEqual(guide.read_text(), existing + "\n" + rule)
         self.assertEqual(template.read_text(), "# Decision\n")
 
+    def test_optional_setup_walkthrough(self):
+        example = PLUGIN / "skills/setup-workflow/references/setup-choices.md"
+        entry = (example.parent.parent / "SKILL.md").read_text()
+        self.assertIn("](references/setup-choices.md)", entry)
+        guide = self.root / "docs/standards.md"
+        guide.write_text("Use brackets for inventory totals.")
+        backlog = self.root / "docs/backlog.md"
+        backlog.write_text("| Ticket | After | Outcome |\n|---|---|---|\n| SEED-01 | — | Total the packets |\n")
+        (self.root / "tests").mkdir()
+        (self.root / "tests/test_stock.py").write_text("import unittest\n")
+        (self.root / ".workflow/config.json").unlink()
+        recommended = discover(self.root)["suggested"]
+        self.assertEqual(recommended["documents"], ["docs/standards.md"])
+        self.assertEqual(recommended["checks"], [["python3", "-m", "unittest", "discover", "-s", "tests"]])
+        skipped = {**recommended, "provider": "none", "backlog": "", "documents": []}
+        self.assertFalse(skipped["allow_drafts"])
+        self.proposal.write_text(json.dumps(skipped))
+        self.assertEqual(configure(self.root, self.proposal, False), "configured")
+        self.assertEqual(json.loads(self.cli("doctor").stdout)["tickets"], 0)
+        preview = self.cli("start", "--plan", "--task-stdin", input=b"Total the packets")
+        self.assertTrue(json.loads(preview.stdout)["direct"])
+
+        self.proposal.write_text(json.dumps(recommended))
+        configure(self.root, self.proposal, True)
+        saved = discover(self.root)["existing"]
+        self.proposal.write_text(json.dumps(saved))
+        self.assertEqual(configure(self.root, self.proposal, False), "unchanged")
+        self.assertEqual(read_config(self.root), recommended)
+        self.assertEqual(json.loads(self.cli("start", "--plan").stdout)["eligible"], ["SEED-01"])
+        self.assertIn("SEED-01", example.read_text())
+
     def test_doctor_remains_read_only_with_deferred_or_settled_guidance(self):
         guide, template, inventory = self.seed_guidance_project()
         service = guide.parent.parent
