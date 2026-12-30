@@ -38,10 +38,6 @@ def check_identity(root, task):
 
 def prepare(root, cfg, ticket, resume, prior, *, remote_base):
     branch = ticket.branch
-    base = "refs/heads/" + cfg["base"]
-    if remote_base:
-        base = "refs/remotes/origin/" + cfg["base"]
-    base_sha = git(root, "rev-parse", "--verify", base)
     path = common(root) / "domestique" / "trees" / branch.split("/")[1]
     registered = worktrees(root).get(branch)
     if resume:
@@ -54,13 +50,16 @@ def prepare(root, cfg, ticket, resume, prior, *, remote_base):
                     and git(root, "rev-parse", "refs/heads/" + branch) == prior["sha"],
                     "Cannot safely reconstruct workspace")
             git(root, "worktree", "add", str(path), branch)
+        base_sha = prior["base"]
     else:
         require(not registered and branch not in branches(root) and not path.exists(),
                 "Existing work detected. Inspect before resuming")
+        namespace = "refs/remotes/origin/" if remote_base else "refs/heads/"
+        base_sha = git(root, "rev-parse", "--verify", namespace + cfg["base"])
         git(root, "worktree", "add", "-b", branch, str(path), base_sha)
     return {"key": ticket.key, "number": ticket.number, "branch": branch,
             "path": str(path), "phase": "working", "created": not resume,
-            "base": prior["base"] if resume else base_sha,
+            "base": base_sha,
             "start": git(path, "rev-parse", "HEAD")}
 
 

@@ -284,6 +284,24 @@ class Repo(unittest.TestCase):
             first = runner.begin(opts("--task-stdin"), "Direct task")
         self.assertEqual(first["workspace"]["base"], git(self.root, "rev-parse", "main"))
 
+    def test_direct_task_resume_uses_recorded_base(self):
+        first = self.run.begin(opts("--task-stdin"), "Synthetic direct task")
+        workspace = first["workspace"]
+        path = Path(workspace["path"])
+        (path / "change").write_text("keep this edit")
+        git(self.root, "branch", "-m", "renamed-base")
+
+        resumed = Run(self.root, self.cfg)
+        resumed.load(first["run"])
+        result = resumed.resume_task(False)
+
+        self.assertEqual(result["workspace"]["base"], workspace["base"])
+        self.assertEqual(result["workspace"]["path"], workspace["path"])
+        self.assertEqual(result["ticket"]["key"], first["ticket"]["key"])
+        self.assertEqual((path / "change").read_text(), "keep this edit")
+        self.assertFalse(result["draft"])
+        self.assertTrue(resumed.check()["passed"])
+
     def test_direct_task_draft_uses_delivery_without_closing_reference(self):
         remote = self.root.parent / "direct.git"
         git(self.root, "init", "--bare", str(remote))
