@@ -33,7 +33,9 @@ def parser():
     walkthrough.add_argument("--output", type=Path, help="New HTML file outside the repository")
     start = sub.add_parser("start", allow_abbrev=False)
     start.add_argument("ids", nargs="*")
-    start.add_argument("--task-stdin", action="store_true", help="Read one direct task from stdin")
+    direct = start.add_mutually_exclusive_group()
+    direct.add_argument("--task-stdin", action="store_true", help="Read one direct task from stdin")
+    direct.add_argument("--item-stdin", action="store_true", help="Read one selected item as JSON from stdin")
     selection = start.add_mutually_exclusive_group()
     selection.add_argument("--count", type=int)
     selection.add_argument("--until-blocked", action="store_true")
@@ -62,7 +64,7 @@ def parser():
 
 
 def options(args):
-    if args.task_stdin:
+    if args.task_stdin or args.item_stdin:
         require(not (args.ids or args.count is not None or args.until_blocked or args.next
                      or args.resume or args.revise), "Choose a direct task or queue options")
     ids = [("#" + x if x.isdigit() else x.upper()) for x in args.ids]
@@ -74,6 +76,24 @@ def options(args):
     return {"ids": ids, "draft": args.draft, "plan": args.plan, "revise": args.revise,
             "resume": args.resume or args.revise,
             "limit": None if args.until_blocked else (args.count or len(ids) or 1)}
+
+
+def selected_item(text):
+    try:
+        item = json.loads(text)
+    except json.JSONDecodeError:
+        raise ValueError("Provide a JSON document for --item-stdin") from None
+    require(isinstance(item, dict) and set(item) == {"instructions", "reference", "blockers"},
+            "Selected item requires instructions, reference and blockers")
+    for field in ("instructions", "reference"):
+        require(isinstance(item[field], str) and item[field].strip(),
+                f"Selected item requires nonempty {field}")
+    blockers = item["blockers"]
+    require(isinstance(blockers, list) and all(isinstance(value, str) and value.strip()
+                                              for value in blockers),
+            "Selected item blockers must be a list of text")
+    require(not blockers, "Selected item has an unresolved prerequisite")
+    return item["instructions"], item["reference"]
 
 
 def execute(args):
@@ -91,6 +111,10 @@ def execute(args):
                 "tickets": len(runner.snapshot())}
     if args.action == "start":
         selection = options(args)
+        if args.item_stdin:
+            require(not sys.stdin.isatty(), "Pipe item JSON to --item-stdin")
+            instructions, reference = selected_item(sys.stdin.buffer.read().decode("utf-8"))
+            return runner.begin_item(selection, instructions, reference)
         if args.task_stdin:
             require(not sys.stdin.isatty(), "Pipe task text to --task-stdin")
             return runner.begin(selection, sys.stdin.buffer.read().decode("utf-8"))
@@ -100,7 +124,7 @@ def execute(args):
     if args.action == "status":
         return runner.data
     if args.action == "task":
-        return {"instructions": runner.task_text()}
+        return runner.task_record()
     if args.action == "resume-task":
         return runner.resume_task(args.draft)
     if args.action == "next":

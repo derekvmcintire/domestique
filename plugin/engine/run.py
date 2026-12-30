@@ -32,6 +32,12 @@ class Run:
         return self.provider.snapshot()
 
     def begin(self, options, task_text=None, *, task_key=None):
+        return self._begin(options, task_text, task_key=task_key)
+
+    def begin_item(self, options, instructions, reference):
+        return self._begin(options, instructions, reference=reference)
+
+    def _begin(self, options, task_text=None, *, task_key=None, reference=None):
         require(not options["draft"] or self.cfg["allow_drafts"],
                 "Drafts disabled in this project's config")
         if task_text is not None:
@@ -47,7 +53,7 @@ class Run:
             task_key = "DIRECT-T" + self.data["id"].upper()
         if task_key:
             self.data["task_key"] = task_key
-        return self.pick(task_text)
+        return self.pick(task_text, reference=reference)
 
     def load(self, run_id):
         self.data = json.loads((self.store / "runs" / (run_id + ".json")).read_text())
@@ -66,8 +72,8 @@ class Run:
             raise ValueError("Run is not a direct task")
         return self.store / "tasks" / (key + ".json")
 
-    def task_text(self):
-        return json.loads(self.instructions_path().read_text(encoding="utf-8"))["instructions"]
+    def task_record(self):
+        return json.loads(self.instructions_path().read_text(encoding="utf-8"))
 
     def resume_task(self, draft):
         key = self.data.get("task_key")
@@ -75,7 +81,7 @@ class Run:
         options = {**self.data["options"], "draft": draft, "resume": True}
         return self.begin(options, task_key=key)
 
-    def pick(self, task_text=None):
+    def pick(self, task_text=None, *, reference=None):
         data = self.data
         opts = data["options"]
         require(not data["active"], "Finish or skip the current ticket first")
@@ -123,7 +129,10 @@ class Run:
                     "Local task base is not in the remote base. Reconcile before publishing")
         task = ws.prepare(self.root, self.cfg, ticket, opts["resume"], prior, remote_base=remote_base)
         if task_text is not None:
-            save(self.instructions_path(), {"instructions": task_text})
+            instructions = {"instructions": task_text}
+            if reference is not None:
+                instructions["reference"] = reference
+            save(self.instructions_path(), instructions)
         task["run"] = data["id"]
         if expected_pr:
             task["expected_pr"] = expected_pr
