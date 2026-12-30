@@ -45,3 +45,9 @@ class Packaging(unittest.TestCase):
             self.assertTrue((skill / resource).is_file())
         self.assertIn("](references/ticket-context.md)", entry)
         self.assertTrue((skill / "references/ticket-context.md").is_file())
+        for workflow in ("implementation-routing.md", "ticket-loop.md"):
+            self.assertIn("](delegated-review.md)", (skill / "references" / workflow).read_text())
+        review = skill / "references/delegated-review.md"
+        review_skill = "../../review-work/SKILL.md"
+        self.assertIn(f"]({review_skill})", review.read_text())
+        self.assertTrue((review.parent / review_skill).is_file())

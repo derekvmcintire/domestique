@@ -734,6 +734,104 @@ class Repo(unittest.TestCase):
         self.assertNotRegex(body, r"Private text|Private tracker reference|Private supporting material|#42|Closes|Refs")
         self.assertFalse(supporting.exists())
 
+    def test_delegated_review_requirement_survives_resume_and_accepts_deferred_manual_check(self):
+        run_id = self.run.begin(opts("XX-01"))["run"]
+        role = Path(".codex/agents/domestique_implementation.toml")
+        (self.root / role).parent.mkdir(parents=True)
+        (self.root / role).write_bytes((PLUGIN.parent / role).read_bytes())
+        result = self.cli("route-implementation", run_id, "--risk", "routine", "--worker-available", "--assign")
+        self.assertEqual(json.loads(result.stdout)["route"], "worker")
+        resumed = json.loads(self.cli("start", "XX-01", "--resume").stdout)
+        current = resumed["run"]
+        self.assertTrue(json.loads(self.cli("verify", current).stdout)["passed"])
+        evidence = self.root.parent / "evidence.md"
+        evidence.write_text("Manual confirmation pending before merge.")
+        finish = ("finish", current, "--reviewed", str(evidence))
+        self.assertIn(b"independent review notes", self.cli(*finish).stderr)
+        notes = self.root.parent / "private.json"
+        notes.write_text(json.dumps({
+            "schema": 1, "basis": json.loads(self.cli("report", current, "--metadata").stdout)["basis"],
+            "purpose": "Review the display", "approach": "Inspect the revised label", "fit": "Matches the spec",
+            "criteria": [{"criterion": "Confirm display", "status": "unverified", "evidence": "Awaiting hardware"}],
+            "review": {"findings": {}, "checks": [], "manual_checks": [
+                {"name": "Inspect the display", "status": "pending", "evidence": "Confirm label before merge"}]},
+        }))
+        self.assertIn(b"partial", self.cli(*finish, "--review-notes", str(notes)).stderr)
+        result = self.cli(*finish, "--review-notes", str(notes), "--partial")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["phase"], "local")
+
+    def test_delegated_review_follows_power_record_into_unchanged_report(self):
+        producer = "def record(actual, target):\n    return {'power': actual}\n"
+        consumer = "def display(sample):\n    return str(sample['power']) + ' W'\n"
+        (self.root / "samples.py").write_text(producer)
+        (self.root / "report.py").write_text(consumer)
+        git(self.root, "add", "samples.py", "report.py")
+        git(self.root, "commit", "-m", "Synthetic report contract")
+        remote = self.root.parent / "drafts.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = self.no_backlog(drafts=True)
+        with patch.object(GitHub, "check_repository"), patch.object(GitHub, "lookup", return_value=None), \
+                patch.object(GitHub, "publish", return_value="https://example.org/pull/1") as publish:
+            runner = Run(self.root, cfg)
+            first = runner.begin(opts("--task-stdin", "--draft"), "Add target to measured power records")
+            task = first["workspace"]
+            worktree = Path(task["path"])
+            role = self.root / ".codex/agents/domestique_implementation.toml"
+            role.parent.mkdir(parents=True)
+            role.write_bytes((PLUGIN.parent / role.relative_to(self.root)).read_bytes())
+            route = runner.route_implementation("routine", True, False, assign=True)
+            self.assertEqual(route["route"], "worker")
+            check_report = ("from samples import record; from report import display; "
+                            "assert display(record(0, 180)) == '0 W'")
+
+            def review(field, value):
+                (worktree / "samples.py").write_text(
+                    f"def record(actual, target):\n    return {{{field!r}: {value}, 'target': target}}\n")
+                git(worktree, "add", "samples.py")
+                self.assertEqual(git(worktree, "diff", "--name-only", "HEAD"), "samples.py")
+                superficial = (f"from samples import record; assert record(180, 180)[{field!r}] == 180; "
+                               "assert record(0, 180)['target'] == 180")
+                subprocess.run([sys.executable, "-B", "-c", superficial], cwd=worktree, check=True)
+                self.assertTrue(runner.check()["passed"])
+                result = subprocess.run([sys.executable, "-B", "-c", check_report], cwd=worktree,
+                                        capture_output=True, check=False)
+                if field != "power":
+                    self.assertIn(b"KeyError: 'power'", result.stderr)
+                elif value != "actual":
+                    self.assertIn(b"AssertionError", result.stderr)
+                status = "failed" if result.returncode else "passed"
+                criterion_status = "unmet" if result.returncode else "met"
+                basis = json.loads(self.cli("report", first["run"], "--metadata").stdout)["basis"]
+                return {"schema": 1, "basis": basis, "purpose": "Display measured power",
+                        "approach": "Pass a zero measurement and a nonzero target into the report",
+                        "fit": "Keep the existing display working when adding target power",
+                        "criteria": [{"criterion": "Display measured watts", "status": criterion_status,
+                                      "evidence": "Expected 0 W"}],
+                        "review": {"findings": {}, "manual_checks": [], "checks": [
+                            {"name": "Existing report", "status": status, "evidence": "Expected 0 W"}]}}
+
+            for field, value in (("power", "target"), ("watts", "actual")):
+                with self.subTest(field=field, value=value):
+                    notes = review(field, value)
+                    self.assertEqual(notes["review"]["checks"][0]["status"], "failed")
+                    with self.assertRaisesRegex(ValueError, "Fix first"):
+                        runner.finish("Reviewed report", True, True, review_notes=notes)
+                    publish.assert_not_called()
+                    self.assertEqual(git(remote, "branch", "--list", task["branch"]), "")
+            passing = review("power", "actual")
+            with self.assertRaisesRegex(ValueError, "independent review notes"):
+                runner.finish("Worker summary", True, False)
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                runner.finish("Old review", True, False, review_notes=notes)
+            self.assertEqual(passing["review"]["checks"][0]["status"], "passed")
+            published = runner.finish("Zero measured watts displayed", True, False, review_notes=passing)
+            publish.assert_called_once()
+            self.assertEqual(git(remote, "rev-parse", task["branch"]), published["sha"])
+            self.assertNotIn("nonzero target", publish.call_args.args[3])
+
     def test_jira_config_local_preview_batch_and_resume(self):
         cfg = {**self.cfg, "provider": "jira", "jira": JIRA, "backlog": ""}
         validate(self.root, cfg)
