@@ -64,13 +64,18 @@ def prepare(root, cfg, ticket, resume, prior, *, remote_base):
             "start": git(path, "rev-parse", "HEAD")}
 
 
+def read_git(path, *args):
+    environment = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+    return git(path, "--no-optional-locks", "-c", "core.fsmonitor=false", *args, env=environment)
+
+
 def fingerprint(path):
     """Bind evidence to HEAD, index, tracked edits and all nonignored new files."""
     digest = hashlib.sha256()
     for args in (("rev-parse", "HEAD"), ("ls-files", "--stage", "-z"),
-                 ("diff", "--binary", "--no-ext-diff", "HEAD", "--")):
-        digest.update(git(path, *args).encode("utf-8", "surrogateescape"))
-    for name in git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+                 ("diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--")):
+        digest.update(read_git(path, *args).encode("utf-8", "surrogateescape"))
+    for name in read_git(path, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
         if name:
             item = path / name
             digest.update(os.fsencode(name) + b"\0")
