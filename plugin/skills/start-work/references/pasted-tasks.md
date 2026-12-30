@@ -1,0 +1,7 @@
+# Pasted tasks
+
+In both hosts, use `--task` on the invocation line and put the task on subsequent lines. Only the invocation line can include the optional `--plan` or `--draft` flag. If the invocation has no task text, ask the user to paste it in the next message and treat that entire message as task text. With a no-backlog project and no arguments, ask for a task. Reject queue IDs and selection, resume and revision flags on the `--task` invocation line.
+
+Run `dm start --task-stdin` with the exact UTF-8 text on standard input. If the host cannot pass stdin directly, write the text using a file-editing tool to a private temporary file outside the checkout and redirect stdin from that file. Remove the temporary file after use. Never embed the text in a shell command or echo it. Report only the preview metadata, run ID, status and worktree path as applicable. Keep the task text in chat and in Domestique's private task record. Use the project's documents and checks, and write evidence in your own words without quoting the paste.
+
+After interruption use `dm status RUN`. Continue an active run in its existing workspace. Use `dm resume-task RUN` to reopen a direct task under a new run ID with the same workspace and task identity. Add `--draft` only if the user explicitly requests it for the new run. Use the task text from chat when available. `dm task RUN` explicitly retrieves private instructions when they are needed. Use the same [clarification](clarification.md) and [ticket loop](ticket-loop.md) for direct tasks.

@@ -29,3 +29,11 @@ class Packaging(unittest.TestCase):
         result = summarize(records)
         self.assertEqual(result["minutes_per_accepted"], 8)
         self.assertIsNone(result["tokens_per_accepted"])
+
+    def test_start_work_references_ship_with_the_skill(self):
+        skill = Path(__file__).resolve().parents[1] / "plugin/skills/start-work"
+        entry = (skill / "SKILL.md").read_text()
+        for reference in ("pasted-tasks.md", "clarification.md", "ticket-loop.md"):
+            resource = "references/" + reference
+            self.assertIn(f"]({resource})", entry)
+            self.assertTrue((skill / resource).is_file())
