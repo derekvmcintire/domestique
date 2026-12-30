@@ -7,6 +7,10 @@ Run the installed [Domestique CLI](../../domestique.py) by absolute path from th
 
 For queue work, use `dm start [IDs] [--next | --count N | --until-blocked] [--plan | --draft] [--resume | --revise]`. Choose named IDs or automatic selection. Quote GitHub numbers like `'#86'`. With a configured queue, the default is one ticket with local delivery. Use only requested flags, including explicit `--draft`. Resume or revise one ticket at a time. Use setup-workflow if configuration is missing. For `--plan`, report the preview and stop.
 
+## Selected batch
+
+For an explicitly selected list, use `--batch` and follow [selected batch intake and reconciliation](references/selected-batches.md).
+
 ## Pasted tasks
 
 For `--task` or an invocation without arguments in a no-backlog project, follow [pasted task intake and recovery](references/pasted-tasks.md) before calling the CLI.

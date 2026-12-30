@@ -46,9 +46,15 @@ def parser():
     reuse = start.add_mutually_exclusive_group()
     reuse.add_argument("--resume", action="store_true")
     reuse.add_argument("--revise", action="store_true")
-    for name in ("next", "status", "task", "resume-task", "verify", "wait", "skip", "finish"):
+    batch = sub.add_parser("batch", allow_abbrev=False)
+    batch.add_argument("--plan", action="store_true", help="Preview a list from stdin without writes")
+    batch.add_argument("--resume", metavar="RUN", help="Review or reconcile a new list for an existing batch")
+    batch.add_argument("--accept-active-changes", action="store_true")
+    for name in ("next", "status", "task", "batch-item", "resume-task", "verify", "wait", "skip", "finish"):
         s = sub.add_parser(name, allow_abbrev=False)
         s.add_argument("run")
+        if name == "batch-item":
+            s.add_argument("--id", help="Read a specific selected item")
         if name == "wait":
             s.add_argument("--need", required=True, choices=("criteria", "data", "decision"))
         if name == "skip":
@@ -119,10 +125,25 @@ def execute(args):
             require(not sys.stdin.isatty(), "Pipe task text to --task-stdin")
             return runner.begin(selection, sys.stdin.buffer.read().decode("utf-8"))
         return runner.begin(selection)
+    if args.action == "batch":
+        require(not sys.stdin.isatty(), "Pipe the selected batch JSON to stdin")
+        try:
+            items = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError):
+            raise ValueError("Provide a UTF-8 JSON array of selected items") from None
+        require(not args.accept_active_changes or (args.resume and not args.plan),
+                "Accept active changes only during reconciliation")
+        if args.resume:
+            require(re.fullmatch("[0-9a-f]{32}", args.resume), "Invalid run ID")
+            runner.load(args.resume)
+        return runner.prepare_batch(items, plan=args.plan, updating=bool(args.resume),
+                                    accept_active=args.accept_active_changes)
     require(re.fullmatch("[0-9a-f]{32}", args.run), "Invalid run ID")
     runner.load(args.run)
     if args.action == "status":
         return runner.data
+    if args.action == "batch-item":
+        return runner.batch_item(args.id)
     if args.action == "task":
         return runner.task_record()
     if args.action == "resume-task":

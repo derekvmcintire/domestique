@@ -6,6 +6,8 @@ The CLI validates explicit arguments. The project module discovers configuration
 
 Projects can select `none` for the ticket provider. Direct tasks bypass queue selection and provider reads in every project. Their stdin payload is stored in a private record under the common Git directory and excluded from ordinary run output. A generated identity ties the instructions to one worktree across resumes. Local direct tasks use the local base ref. Draft work uses the GitHub origin base independently of the task source, and only GitHub Issues supply a closing reference. Schema 1 configurations retain their existing fields.
 
+A selected batch keeps its reviewed list in a private file under the common Git directory. Each item has a stable worktree identity within the batch. The shared queue selector uses verified, reviewed local outcomes as completion evidence. The active item's definition is bound to verification, so a revision requires fresh evidence for delivery.
+
 The optional `github_project` setting uses a read-only, paginated Projects snapshot to select and order automatic candidates. The GitHub adapter reads repository issues and PRs for the full dependency graph. The queue applies board membership, Status and Priority without changing the evidence required for completion.
 
 The Jira adapter uses read-only Jira Cloud REST requests. It follows cursor pagination, rereads linked prerequisites by key, and feeds the shared queue graph. Configured accepted statuses are the completion evidence, with a human-applied verified label required for manual prerequisites. Jira and GitHub delivery use separate configuration and authentication.
