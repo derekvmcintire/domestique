@@ -16,6 +16,7 @@
 ## Pasted tasks
 
 - Put `--plan` or `--draft` on the `$start-work --task` invocation line. Everything pasted on later lines is task text, including issue numbers and flags.
+- To select one item, use `$start-work --item file PATH`, `--item link URL`, or `--item connector REFERENCE`. In Claude Code, use `/domestique:start-work` with those options. [Selected item intake](../plugin/skills/start-work/references/selected-item.md) uses existing authorized access and the same private direct-task workflow. Ordinary pasted text can contain literal URLs and flags.
 - A local pasted task starts from the configured local base and works offline, even in a project with a GitHub queue. Each new start gets its own ID. Domestique stores the text privately in the common Git directory.
 - Use `$review-work RUN` to review a pasted task by run ID. For a draft, the same repository, branch, review and check requirements apply as for tickets. A pasted task gets the PR title “Direct task”.
 

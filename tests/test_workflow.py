@@ -293,7 +293,8 @@ class Repo(unittest.TestCase):
                 patch.object(GitHub, "publish", return_value="https://example.org/pull/1") as publish, \
                 patch("engine.workspace.cleanup", return_value="Dry-run cleanup"):
             runner = Run(self.root, self.no_backlog(drafts=True))
-            first = runner.begin(opts("--task-stdin", "--draft"), "Private text: --draft #42")
+            first = runner.begin_item(opts("--item-stdin", "--draft"), "Private text: --draft #42",
+                                      "Private tracker reference")
             path = Path(first["workspace"]["path"])
             (path / "change").write_text("hello")
             git(path, "add", "change")
@@ -303,7 +304,7 @@ class Repo(unittest.TestCase):
         self.assertEqual(publish.call_args.args[2], "Direct task")
         body = publish.call_args.args[3]
         self.assertIn("Reviewed", body)
-        self.assertNotRegex(body, r"Private text|#42|Closes|Refs")
+        self.assertNotRegex(body, r"Private text|Private tracker reference|#42|Closes|Refs")
 
     def test_local_batch(self):
         (self.root / "mine").write_text("untouched")
@@ -350,6 +351,65 @@ class Repo(unittest.TestCase):
         self.assertNotIn("need", task)
         again.finish("reviewed after clarification", False, False)
         self.assertEqual(again.pick()["ticket"]["key"], "XX-04")
+
+    def test_selected_item_uses_direct_workflow_in_a_github_project(self):
+        git(self.root, "remote", "add", "origin", "https://github.com/demo/example.git")
+        cfg = {**self.cfg, "provider": "github", "repository": "demo/example", "backlog": ""}
+        self.proposal.write_text(json.dumps(cfg))
+        configure(self.root, self.proposal, True)
+        item = {"instructions": "Synthetic connector instructions. Literal --draft #42.",
+                "reference": "Other tracker DEMO-42", "blockers": []}
+        payload = json.dumps(item).encode()
+        preview = self.cli("start", "--item-stdin", "--plan", input=payload)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertFalse(self.run.store.exists())
+        started = self.cli("start", "--item-stdin", input=payload)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        first = json.loads(started.stdout)
+        self.assertFalse(first["draft"])
+        self.assertNotIn(item["reference"].encode(), started.stdout)
+        self.assertNotIn(item["reference"].encode(), self.cli("status", first["run"]).stdout)
+        task = json.loads(self.cli("task", first["run"]).stdout)
+        self.assertEqual(task, {"instructions": item["instructions"], "reference": item["reference"]})
+        self.assertEqual(read_config(self.root), cfg)
+
+    def test_selected_file_and_approved_paste_work_offline(self):
+        self.proposal.write_text(json.dumps(self.no_backlog()))
+        configure(self.root, self.proposal, True)
+        git(self.root, "remote", "add", "origin", str(self.root.parent / "unavailable.git"))
+        source = self.root.parent / "selected.md"
+        source.write_text("Synthetic file. See https://example.org/fixture and --item link text.")
+        for instructions, reference in ((source.read_text(), "Synthetic selected.md"),
+                                        ("Synthetic approved paste", "User-supplied source summary")):
+            with self.subTest(reference=reference):
+                payload = json.dumps({"instructions": instructions, "reference": reference,
+                                      "blockers": []}).encode()
+                first = json.loads(self.cli("start", "--item-stdin", input=payload).stdout)
+                path = Path(first["workspace"]["path"])
+                (path / "change").write_text("retain this edit")
+                resumed = json.loads(self.cli("resume-task", first["run"]).stdout)
+                self.assertEqual(resumed["workspace"]["path"], str(path))
+                self.assertEqual((path / "change").read_text(), "retain this edit")
+                self.assertFalse(resumed["draft"])
+                task = json.loads(self.cli("task", resumed["run"]).stdout)
+                self.assertEqual(task, {"instructions": instructions, "reference": reference})
+                self.assertEqual(self.cli("verify", resumed["run"]).returncode, 0)
+
+    def test_selected_item_rejects_blockers_and_incompatible_flags(self):
+        item = {"instructions": "Synthetic instructions", "reference": "Synthetic item",
+                "blockers": ["Private prerequisite detail"]}
+        result = self.cli("start", "--item-stdin", input=json.dumps(item).encode())
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"unresolved prerequisite", result.stderr)
+        self.assertNotIn(b"Private prerequisite detail", result.stderr)
+        item["blockers"] = []
+        for flags in (("--task-stdin",), ("--until-blocked",), ("--count", "2"), ("#1",)):
+            blocked = self.cli("start", "--item-stdin", *flags, input=json.dumps(item).encode())
+            self.assertEqual(blocked.returncode, 2)
+        invalid = self.cli("start", "--item-stdin", input=b"private malformed source")
+        self.assertEqual(invalid.returncode, 2)
+        self.assertNotIn(b"private malformed source", invalid.stderr)
+        self.assertFalse(self.run.store.exists())
 
     def test_failure_and_resume(self):
         self.cfg["checks"] = [[sys.executable, "-c", "exit(1)"]]
