@@ -356,6 +356,30 @@ class Repo(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(self.root, {**cfg, **override})
 
+    def test_guidance_inventory_preserves_preferences_on_setup_rerun(self):
+        guide = self.root / "services/sync/docs/guide.md"
+        guide.parent.mkdir(parents=True)
+        existing = "# Sync service\n\nUse the fake client in tests.\n"
+        guide.write_text(existing)
+        template = self.root / "docs/decision-template.md"
+        template.write_text("# Decision\n")
+        inventory = self.root / "docs/guidance.md"
+        inventory.write_text("# Guidance\n\nDeferred: which layer owns external reads?\n")
+        documents = [str(path.relative_to(self.root)) for path in (guide, template, inventory)]
+        cfg = {**self.cfg, "documents": documents}
+        self.proposal.write_text(json.dumps(cfg))
+        self.assertEqual(configure(self.root, self.proposal, True), "configured")
+        self.assertEqual(read_config(self.root), cfg)
+        self.assertEqual(guide.read_text(), existing)
+
+        rule = "The CLI delegates external reads to the sync adapter.\n"
+        guide.write_text(existing + "\n" + rule)
+        inventory.write_text("# Guidance\n\nSync I/O boundary: services/sync/docs/guide.md\n")
+        self.assertEqual(configure(self.root, self.proposal, False), "unchanged")
+        self.assertEqual(read_config(self.root), cfg)
+        self.assertEqual(guide.read_text(), existing + "\n" + rule)
+        self.assertEqual(template.read_text(), "# Decision\n")
+
     def test_plan(self):
         self.assertEqual(self.run.begin(opts("--plan"))["eligible"], ["XX-01"])
         self.assertFalse(self.run.store.exists())
