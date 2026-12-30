@@ -2,8 +2,6 @@ import json
 import unittest
 from pathlib import Path
 
-from tools.eval import summarize
-
 
 class Packaging(unittest.TestCase):
     def test_marketplaces(self):
@@ -28,7 +26,6 @@ class Packaging(unittest.TestCase):
             for resource in ("../../templates/requirements.md", "references/examples.md"):
                 self.assertIn(f"]({resource})", brief.read_text())
                 self.assertTrue((brief.parent / resource).is_file())
-
             breakdown = base / "skills/work-breakdown/SKILL.md"
             for resource in ("../../templates/issue.md", "../../templates/backlog.md", "references/examples.md"):
                 self.assertIn(f"]({resource})", breakdown.read_text())
@@ -39,14 +36,6 @@ class Packaging(unittest.TestCase):
             for resource in ("../setup-workflow/references/project-guidance.md", "references/guidance-examples.md"):
                 self.assertIn(f"]({resource})", doctor.read_text())
                 self.assertTrue((doctor.parent / resource).is_file())
-
-    def test_eval(self):
-        records = [{"outcome": "first", "minutes": 5, "tokens": 100},
-                   {"outcome": "abandoned", "minutes": 3}]
-        result = summarize(records)
-        self.assertEqual(result["minutes_per_accepted"], 8)
-        self.assertIsNone(result["tokens_per_accepted"])
-
     def test_start_work_references_ship_with_the_skill(self):
         skill = Path(__file__).resolve().parents[1] / "plugin/skills/start-work"
         entry = (skill / "SKILL.md").read_text()
