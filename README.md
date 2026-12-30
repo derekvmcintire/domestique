@@ -53,7 +53,7 @@ Use these requests in Codex. In Claude Code, use the corresponding `/domestique:
 | `$start-work APP-01 --resume --draft` | Reopen earlier local work, verify it and publish a draft. |
 | `$start-work #86 --revise --draft` | Revise an existing Domestique draft. |
 | `$review-work #86` | Get review findings in chat without posting or editing. |
-| `$review-work #86 --report` | Write a self-contained local HTML walkthrough of the changes and findings. |
+| `$review-work #86 --report` | Write a self-contained local HTML walkthrough. Add `--review` for a read-only review and recommendation. |
 
 If a ticket is ambiguous, the agent asks one focused question and keeps the worktree. Answer to continue in place, or ask to skip the ticket.
 
