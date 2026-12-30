@@ -31,7 +31,7 @@ Open the project and run **`$setup-workflow`** in Codex or **`/domestique:setup-
 2. **You settle the open choices, one question at a time.** Domestique recommends an answer and explains what it changes. It skips choices your project already settles.
    - Where does work come from — GitHub Issues, a GitHub Project, Jira Cloud, a Markdown backlog or tasks you paste into chat?
    - Which branch should work start from, and which project documents should the agent follow?
-   - Which tickets need a human or should wait?
+   - Which queue statuses are eligible, and does your repository use optional label filters?
    - Which commands should pass in a fresh worktree?
    - Should the agent be allowed to open a draft PR when you ask?
 3. **You review the proposed files and commands.** Once you approve, Domestique saves `.workflow/config.json`, checks prerequisites and runs a preview. Setup ends before implementation. You can commit the config to share these choices with your team.
@@ -72,8 +72,8 @@ Setup writes `.workflow/config.json` for you. This example uses a local Markdown
   "base": "main",
   "backlog": "docs/backlog.md",
   "documents": [],
-  "manual_labels": ["manual", "live-verification"],
-  "blocked_labels": ["blocked", "in progress"],
+  "manual_labels": [],
+  "blocked_labels": [],
   "checks": [["python3", "-m", "unittest", "discover", "-s", "tests"]],
   "allow_drafts": false
 }
@@ -86,7 +86,7 @@ Setup writes `.workflow/config.json` for you. This example uses a local Markdown
 | `github_project` | Optional board URL for the `github` provider. Leave `backlog` empty to use the board. |
 | `base`, `repository` | The starting branch and GitHub `owner/repo`. For GitHub queues or drafts, use the default branch and a repository matching `origin`. |
 | `documents` | Project files the agent should read, such as coding standards. |
-| `manual_labels`, `blocked_labels` | GitHub labels that reserve issues for humans or keep them out of automatic selection. |
+| `manual_labels`, `blocked_labels` | Optional GitHub or Jira label filters for human or blocked work. Both lists start empty. |
 | `checks` | Commands to run in the ticket worktree, each written as a list of arguments. Review them during setup. A failed check blocks draft delivery. |
 | `allow_drafts` | Permits an explicit `--draft` request. Local work remains the default. |
 | `schema` | Config format version. Use `1`. |
