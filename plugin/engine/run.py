@@ -4,7 +4,7 @@ import subprocess
 import uuid
 from dataclasses import asdict
 
-from . import batch
+from . import batch, supporting
 from . import workspace as ws
 from .github import GitHub
 from .jira import Jira
@@ -93,6 +93,9 @@ class Run:
         if plan:
             return overview
         require(not active_changed or accept_active, "Review and accept the changed active item first")
+        if active_changed:
+            task, _ = self.current()
+            supporting.discard(self.store, task)
         if not updating:
             git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
         save(batch_source.path, reviewed)
@@ -180,6 +183,8 @@ class Run:
             require(prior and git(self.root, "merge-base", prior["base"], base) == prior["base"],
                     "Local task base is not in the remote base. Reconcile before publishing")
         task = ws.prepare(self.root, self.cfg, ticket, opts["resume"], prior, remote_base=remote_base)
+        if opts["resume"] and prior and prior.get("run"):
+            supporting.discard(self.store, prior)
         if task_text is not None:
             instructions = {"instructions": task_text}
             if reference is not None:
@@ -193,6 +198,21 @@ class Run:
         self.save()
         return {"run": data["id"], "ticket": asdict(ticket), "workspace": task,
                 "draft": opts["draft"], "documents": self.cfg["documents"]}
+
+    def context(self, *, temporary=False, discard=False):
+        task, _ = self.current()
+        if temporary:
+            require(task["phase"] in ("working", "waiting", "verified"),
+                    "Reconcile delivery before reading supporting material")
+            return {"path": str(supporting.temporary(self.store, task))}
+        if discard:
+            supporting.discard(self.store, task)
+            return {"discarded": True}
+        workspace = {key: task[key] for key in ("key", "number", "branch", "path", "base", "start", "phase")}
+        if "need" in task:
+            workspace["need"] = task["need"]
+        return {"run": self.data["id"], "workspace": workspace, "documents": self.cfg["documents"],
+                "draft": self.data["options"]["draft"]}
 
     def current(self):
         task = self.data["active"]
@@ -230,6 +250,7 @@ class Run:
     def conclude(self, reason=""):
         task, _ = self.current()
         if reason:
+            supporting.discard(self.store, task)
             task.update(phase="skipped", reason=reason)
         self.save()
         self.data["outcomes"].append(task)
@@ -246,6 +267,7 @@ class Run:
         if self.data.get("batch"):
             revision = self.selected_batch().revision(task["key"])
             require(task.get("batch_revision") == revision, "Verify the current selected item first")
+        supporting.discard(self.store, task)
         task.update(evidence=evidence, partial=partial)
         if not draft:
             task["phase"] = "local"

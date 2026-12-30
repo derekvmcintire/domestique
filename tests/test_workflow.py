@@ -481,13 +481,16 @@ class Repo(unittest.TestCase):
             path = Path(first["workspace"]["path"])
             (path / "change").write_text("hello")
             git(path, "add", "change")
+            supporting = Path(runner.context(temporary=True)["path"])
+            (supporting / "read.txt").write_text("Private supporting material")
             self.assertTrue(runner.check()["passed"])
             outcome = runner.finish("Reviewed", True, False)
         self.assertEqual(git(remote, "rev-parse", first["workspace"]["branch"]), outcome["sha"])
         self.assertEqual(publish.call_args.args[2], "Direct task")
         body = publish.call_args.args[3]
         self.assertIn("Reviewed", body)
-        self.assertNotRegex(body, r"Private text|Private tracker reference|#42|Closes|Refs")
+        self.assertNotRegex(body, r"Private text|Private tracker reference|Private supporting material|#42|Closes|Refs")
+        self.assertFalse(supporting.exists())
 
     def test_jira_config_local_preview_batch_and_resume(self):
         cfg = {**self.cfg, "provider": "jira", "jira": JIRA, "backlog": ""}
@@ -581,6 +584,136 @@ class Repo(unittest.TestCase):
         self.assertEqual((self.root / "mine").read_text(), "untouched")
         self.assertEqual(git(self.root, "branch", "--show-current"), "main")
 
+    def test_batch_context_reloads_guidance_for_the_current_item_only(self):
+        documents = {
+            "AGENTS.md": "Common repository rules.",
+            "docs/guidance.md": "| Source | Applies to |\n|---|---|\n"
+                                "| docs/sync.md | sync |\n| docs/ui.md | UI |\n"
+                                "| docs/release.md | release |\n| docs/decision.md | decisions |\n",
+            "docs/sync.md": "New sync reads go through the adapter.",
+            "docs/ui.md": "Use the existing label mapping.",
+            "docs/release.md": "Synthetic release guide.",
+            "docs/decision.md": "Synthetic decision template.",
+        }
+        for name, contents in documents.items():
+            (self.root / name).write_text(contents)
+        cfg = {**self.no_backlog(), "documents": list(documents)}
+        self.proposal.write_text(json.dumps(cfg))
+        configure(self.root, self.proposal, True)
+        git(self.root, "add", "AGENTS.md", "docs")
+        git(self.root, "commit", "-m", "Synthetic common and service guides")
+
+        items = [{"id": "SYNC", "title": "Sync example", "instructions": "First ticket's synthetic example",
+                  "after": []},
+                 {"id": "UI", "title": "UI label", "instructions": "Change a label", "after": []}]
+        started = self.cli("batch", input=json.dumps(items).encode())
+        self.assertEqual(started.returncode, 0, started.stderr)
+        run = json.loads(started.stdout)["run"]
+        workspaces = []
+        opened = []
+        for key, scope in (("SYNC", "sync"), ("UI", "ui")):
+            result = self.cli("context", run)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            state = json.loads(result.stdout)
+            self.assertEqual(state["workspace"]["key"], key)
+            self.assertEqual(state["documents"], list(documents))
+            path = Path(state["workspace"]["path"])
+            workspaces.append(path)
+            # Emulate the host's scoped reads from the approved guidance inventory.
+            for name in ("AGENTS.md", "docs/guidance.md", f"docs/{scope}.md"):
+                self.assertEqual((path / name).read_text(), documents[name])
+                opened.append((key, name))
+
+            instructions = self.cli("batch-item", run)
+            self.assertIn(items[len(workspaces) - 1]["instructions"].encode(), instructions.stdout)
+            transient = Path(json.loads(self.cli("context", run, "--temporary").stdout)["path"])
+            self.assertEqual(stat.S_IMODE(transient.stat().st_mode), 0o700)
+            (transient / "support.txt").write_text(f"{key} ephemeral material")
+            (path / "change").write_text(f"{key} local edit")
+            if key == "SYNC":
+                self.assertEqual(self.cli("wait", run, "--need", "data").returncode, 0)
+                resumed = json.loads(self.cli("context", run).stdout)
+                self.assertEqual(resumed["workspace"]["path"], str(path))
+                self.assertEqual(resumed["workspace"]["need"], "data")
+                self.assertNotIn("SYNC ephemeral material", json.dumps(resumed))
+                self.assertEqual(self.cli("context", run, "--discard").returncode, 0)
+                self.assertFalse(transient.exists())
+                transient = Path(json.loads(self.cli("context", run, "--temporary").stdout)["path"])
+                (transient / "resumed.txt").write_text("A freshly read synthetic example")
+                self.assertEqual((path / "change").read_text(), "SYNC local edit")
+                self.assertEqual(self.cli("verify", run).returncode, 0)
+                evidence = self.root.parent / "evidence.md"
+                evidence.write_text("Reviewed sync outcome")
+                self.assertEqual(self.cli("finish", run, "--reviewed", str(evidence)).returncode, 0)
+                self.assertFalse(transient.exists())
+                following = self.cli("next", run)
+                self.assertEqual(following.returncode, 0, following.stderr)
+                self.assertNotIn(b"First ticket's synthetic example", following.stdout)
+            else:
+                self.assertNotIn(b"First ticket's synthetic example", instructions.stdout)
+                self.assertNotIn(b"Reviewed sync outcome", result.stdout)
+                self.assertEqual(self.cli("skip", run, "--reason", "Synthetic deferral").returncode, 0)
+                self.assertFalse(transient.exists())
+        self.assertEqual(opened, [
+            ("SYNC", "AGENTS.md"), ("SYNC", "docs/guidance.md"), ("SYNC", "docs/sync.md"),
+            ("UI", "AGENTS.md"), ("UI", "docs/guidance.md"), ("UI", "docs/ui.md"),
+        ])
+        self.assertNotEqual(*workspaces)
+        self.assertEqual((workspaces[0] / "change").read_text(), "SYNC local edit")
+        self.assertIn(b"Reviewed sync outcome", self.cli("status", run).stdout)
+        self.assertIn(b"First ticket's synthetic example", self.cli("batch-item", run, "--id", "SYNC").stdout)
+
+    def test_resume_retires_supporting_copies_when_access_changes(self):
+        # Model an authorized source and the scope of its separately approved repository rule.
+        restricted = {"title": "Synthetic restricted title", "url": "https://example.invalid/private-guide",
+                      "detail": "Synthetic private fixture detail"}
+        authorized = {"Alice"}
+
+        def read_restricted(user):
+            if user not in authorized:
+                raise PermissionError("The sync fixture detail needs an approved source")
+            return restricted
+
+        guide = self.root / "docs/sync.md"
+        rule = "New sync reads go through the adapter."
+        guide.write_text(rule)
+        config = {**self.cfg, "documents": ["docs/sync.md"]}
+        self.proposal.write_text(json.dumps(config))
+        configure(self.root, self.proposal, True)
+        git(self.root, "add", "docs/sync.md")
+        git(self.root, "commit", "-m", "Approve a shareable synthetic rule")
+        alice = json.loads(self.cli("start", "XX-01").stdout)
+        first_run = alice["run"]
+        workspace = Path(alice["workspace"]["path"])
+        transient = Path(json.loads(self.cli("context", first_run, "--temporary").stdout)["path"])
+        (transient / "source.json").write_text(json.dumps(read_restricted("Alice")))
+        (workspace / "change").write_text("Preserve this edit")
+
+        bob = json.loads(self.cli("start", "XX-04").stdout)
+        self.assertEqual((Path(bob["workspace"]["path"]) / "docs/sync.md").read_text(), rule)
+        with self.assertRaisesRegex(PermissionError, "sync fixture detail"):
+            read_restricted("Bob")
+        shared = [self.proposal.read_text(), json.dumps(bob),
+                  self.cli("context", bob["run"]).stdout.decode()]
+        self.assertEqual(self.cli("verify", bob["run"]).returncode, 0)
+        evidence = self.root.parent / "approved-evidence.md"
+        evidence.write_text("Checked adapter delegation using the repository guidance.")
+        outcome = self.cli("finish", bob["run"], "--reviewed", str(evidence))
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        shared.append(outcome.stdout.decode())
+        for secret in restricted.values():
+            self.assertTrue(all(secret not in text for text in shared))
+
+        authorized.remove("Alice")
+        resumed = self.cli("start", "XX-01", "--resume")
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(json.loads(resumed.stdout)["workspace"]["path"], str(workspace))
+        self.assertFalse(transient.exists())
+        with self.assertRaisesRegex(PermissionError, "sync fixture detail"):
+            read_restricted("Alice")
+        self.assertEqual((workspace / "change").read_text(), "Preserve this edit")
+        self.assertIn(b"newer run has taken over", self.cli("context", first_run).stderr)
+
     def test_selected_batch_resumes_revised_list_and_waits_for_dependencies(self):
         cfg = self.no_backlog()
         self.proposal.write_text(json.dumps(cfg))
@@ -615,14 +748,18 @@ class Repo(unittest.TestCase):
         self.assertEqual(self.cli("verify", run).returncode, 0)
 
         second["instructions"] = "Revised synthetic instructions"
+        transient = Path(json.loads(self.cli("context", run, "--temporary").stdout)["path"])
+        (transient / "prior-scope.txt").write_text("Synthetic context for the prior scope")
         revised = json.dumps([second, third]).encode()
         review = json.loads(self.cli("batch", "--resume", run, "--plan", input=revised).stdout)
         self.assertEqual(review["changes"]["SECOND"], ["instructions"])
         self.assertTrue(review["active_changed"])
         self.assertEqual(review["skipped"]["THIRD"], "needs SECOND")
         self.assertEqual(self.cli("batch", "--resume", run, input=revised).returncode, 2)
+        self.assertTrue(transient.exists())
         update = self.cli("batch", "--resume", run, "--accept-active-changes", input=revised)
         self.assertEqual(update.returncode, 0, update.stderr)
+        self.assertFalse(transient.exists())
         active = json.loads(self.cli("status", run).stdout)["active"]
         self.assertEqual(active["path"], str(path))
         self.assertEqual((path / "change").read_text(), "Preserve this edit")

@@ -42,3 +42,5 @@ class Packaging(unittest.TestCase):
             resource = "references/" + reference
             self.assertIn(f"]({resource})", entry)
             self.assertTrue((skill / resource).is_file())
+        self.assertIn("](references/ticket-context.md)", entry)
+        self.assertTrue((skill / "references/ticket-context.md").is_file())

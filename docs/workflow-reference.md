@@ -77,6 +77,7 @@ Run the engine from the original checkout. In these examples, `DM` is the absolu
 | Command | Use it to |
 |---|---|
 | `python3 "$DM" status "$RUN"` | Find the active ticket, state and worktree after an interruption. |
+| `python3 "$DM" context "$RUN"` | Get the active workspace and configured guidance paths without loading earlier outcomes. |
 | `python3 "$DM" resume-task "$RUN"` | Reopen a pasted task in its previous workspace. |
 | `python3 "$DM" task "$RUN"` | Retrieve the private task text explicitly. |
 | `python3 "$DM" verify "$RUN"` | Run the configured checks against the current worktree. |
@@ -104,6 +105,12 @@ These sample tickets illustrate the risk classification in the start-work skill.
 - **Acceptance.** Current sessions restore their saved progress once after reconnect. An expired session or a repeated reconnect leaves trainer output idle until the normal confirmation step.
 - **Scope.** Own `session/recovery.py`, `trainer/controller.py`, and `tests/test_recovery.py`. Follow the existing explicit-start gate and fake-trainer test precedent. Retain the storage schema and command protocol. Firmware changes and live hardware testing are outside scope.
 - **Verification and escalation.** Run `python3 -m unittest discover -s tests -p test_recovery.py -q` with the fake trainer and run the configured suite. Ask one focused question if the persisted session validity rules or the safe reconnect behavior remain unresolved.
+
+## Ticket guidance and retention
+
+Start-work reads project-wide instructions and selects guidance for the affected component or activity from the setup inventory. It uses separately approved repository rules directly and resolves private supporting details through the current user's access, including after interruption. A later item receives its own guidance and clarifications. Use setup to review any proposed reusable rule before adding it to the repository.
+
+Read supporting material in place where possible. When a tool requires a copy, `context RUN --temporary` creates a private one-use directory under `domestique/supporting` in the common Git directory. Use `context RUN --discard` after the read or when resuming an interrupted read. Domestique removes those copies before delivery, on skip, when an active batch definition changes, and when a new run takes over that workspace through resume or revision. The engine keeps source tasks and selected lists under `domestique/tasks` and `domestique/batches`, run and acceptance records under `domestique/runs`, and worktrees under `domestique/trees` subject to the normal cleanup rules. Host history and source-system copies follow those systems' retention settings. [Ticket context steps](../plugin/skills/start-work/references/ticket-context.md)
 
 ## Plugin maintenance
 
