@@ -9,6 +9,12 @@ For queue work, use `dm start [IDs] [--next | --count N | --until-blocked] [--pl
 
 `--no-delegate` is a start-work skill option for keeping implementation on the parent for the whole invocation. Pass it to the routing command only.
 
+## Ordered stack of drafts
+
+Use `dm start ID1 ID2 ID3 --stacked --plan` to show proposed head and base branches. Use `--stacked --draft` only for an explicit request to publish an ordered chain. Keep the same run ID throughout. Implement and verify each incremental change against its recorded base. Report each draft URL, head, base branch and checked SHA in order.
+
+On interruption inspect `dm status RUN` for published outcomes and the active worktree. For a working item continue in that worktree. For publication in progress inspect the local and remote refs and the draft, then repeat `dm finish RUN --reviewed FILE --draft` with the same evidence and partial flag. Once published, use `dm next RUN`. On an identity mismatch retain the worktree and report the mismatch and existing drafts. Finish at draft creation. The maintainer handles merges and subsequent branch or PR changes.
+
 ## Selected batch
 
 For an explicitly selected list, use `--batch` and follow [selected batch intake and reconciliation](references/selected-batches.md).

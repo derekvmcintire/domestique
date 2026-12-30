@@ -1216,6 +1216,92 @@ class Repo(unittest.TestCase):
         self.assertEqual(facts["pull_request"], fake.pr["html_url"])
         self.assertEqual(facts["commit_count"], 1)
 
+    def test_stacked_drafts_are_incremental_and_interrupted_publication_is_idempotent(self):
+        (self.root / "docs/backlog.md").write_text(
+            "| Ticket | After | Outcome |\n|---|---|---|\n| XX-01 | — | First |\n"
+            "| XX-02 | 01 | Second |\n| XX-03 | 02 | Third |\n")
+        git(self.root, "commit", "-am", "Three dependent changes")
+        initial = git(self.root, "rev-parse", "HEAD")
+        remote = self.root.parent / "stack.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "allow_drafts": True, "repository": "demo/example"}
+        runner = Run(self.root, cfg)
+        ids = ("XX-01", "XX-02", "XX-03")
+        expected_bases = ["main", "aw/xx-01", "aw/xx-02"]
+        heads = [f"aw/{key.lower()}" for key in ids]
+        plan = runner.begin(opts(*ids, "--stacked", "--plan"))
+        self.assertEqual([e["base"] for e in plan["stack"]], expected_bases)
+        self.assertEqual([e["head"] for e in plan["stack"]], heads)
+        self.assertFalse(runner.store.exists())
+        self.assertEqual(branches(self.root), {"main"})
+        bad = runner.begin(opts("XX-02", "XX-01", "--stacked", "--plan"))
+        self.assertIn("needs XX-01", bad["stack"][0]["blocked"])
+        for flags in ((*ids, "--stacked"), ("--until-blocked", "--stacked", "--draft")):
+            with self.assertRaises(ValueError):
+                opts(*flags)
+        with self.assertRaisesRegex(ValueError, "Drafts disabled"):
+            self.run.begin(opts(*ids, "--stacked", "--draft"))
+
+        pulls = {}
+        created = []
+        def api(adapter, path="", *args):
+            if not path:
+                return json.dumps({"full_name": cfg["repository"], "default_branch": "main"})
+            self.assertEqual(path, "/pulls")
+            fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+            branch = fields["head"]
+            self.assertNotIn(branch, pulls)
+            self.assertEqual(fields["draft"], "true")
+            number = len(pulls) + 1
+            pulls[branch] = {"number": number, "html_url": f"https://example.org/pull/{number}",
+                             "state": "open", "draft": True, "base": {"ref": fields["base"]},
+                             "head": {"ref": branch, "sha": git(remote, "rev-parse", branch),
+                                      "repo": {"full_name": cfg["repository"]}}, "body": fields["body"]}
+            created.append(branch)
+            if number == 2:
+                raise RuntimeError("Lost publication response")
+            return "{}"
+
+        with patch.object(GitHub, "api", api), patch.object(GitHub, "pages", side_effect=lambda _: list(pulls.values())):
+            item = runner.begin(opts(*ids, "--stacked", "--draft"))
+            run_id = item["run"]
+            base = initial
+            for index, key in enumerate(ids):
+                task = item["workspace"]
+                path = Path(task["path"])
+                self.assertEqual((task["key"], task["base"], task["base_branch"]), (key, base, expected_bases[index]))
+                (path / key).write_text(key)
+                git(path, "add", key)
+                self.assertTrue(runner.check()["passed"])
+                if index == 1:
+                    with self.assertRaisesRegex(RuntimeError, "Lost publication response"):
+                        runner.finish("Increment verified", True, False)
+                    runner = Run(self.root, cfg)
+                    runner.load(run_id)
+                    self.assertEqual(len(runner.data["outcomes"]), 1)
+                    self.assertEqual(runner.data["active"]["phase"], "committed")
+                    self.assertTrue(path.is_dir())
+                    pulls[task["branch"]]["base"]["ref"] = "main"
+                    with self.assertRaisesRegex(ValueError, "Conflicting"):
+                        runner.finish("Increment verified", True, False)
+                    pulls[task["branch"]]["base"]["ref"] = expected_bases[index]
+                outcome = runner.finish("Increment verified", True, False)
+                sha = outcome["sha"]
+                self.assertEqual(git(remote, "rev-parse", sha + "^"), base)
+                self.assertEqual(git(remote, "diff", "--name-only", base, sha), key)
+                self.assertEqual(pulls[task["branch"]]["base"]["ref"], expected_bases[index])
+                if index == 0:
+                    ordinary = self.run.begin(opts("XX-02", "--plan"))
+                    self.assertEqual(ordinary["skipped"]["XX-02"], "needs XX-01")
+                base = sha
+                item = runner.pick()
+        self.assertTrue(item["complete"])
+        self.assertEqual(created, heads)
+        self.assertEqual([t["url"] for t in item["outcomes"]], [pulls[h]["html_url"] for h in heads])
+        self.assertEqual(git(remote, "rev-parse", "main"), initial)
+
     def test_publish(self):
         self.publish()
 
