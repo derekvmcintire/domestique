@@ -10,6 +10,7 @@ from .github import GitHub
 from .jira import Jira
 from .project import git, require, save
 from .queue import Markdown, Provider, Ticket, select
+from .scorecard import Scorecard
 
 
 class Run:
@@ -17,6 +18,7 @@ class Run:
         self.root = root
         self.cfg = cfg
         self.store = ws.common(root) / "domestique"
+        self.scorecard = Scorecard(self.store)
         self.provider: Provider
         self.delivery = delivery
         if cfg["provider"] == "github":
@@ -157,7 +159,9 @@ class Run:
                 return choices
             if not choices["eligible"]:
                 self.save()
-                return {"complete": True, "outcomes": data["outcomes"], **choices}
+                pull_states = self.provider.pull_states if isinstance(self.provider, GitHub) else {}
+                return {"complete": True, "outcomes": data["outcomes"], **choices,
+                        "scorecard": self.scorecard.summarize(data, tickets, pull_states)}
             ticket = tickets[choices["eligible"][0]]
         record = self.store / (ticket.branch.split("/")[1] + ".json")
         prior = json.loads(record.read_text()) if record.is_file() else None
@@ -186,11 +190,14 @@ class Run:
                 instructions["reference"] = reference
             save(self.instructions_path(), instructions)
         task["run"] = data["id"]
+        initial_run = prior.get("metrics_run", prior.get("run")) if opts["resume"] and prior else None
+        task["metrics_run"] = initial_run or data["id"]
         if expected_pr:
             task["expected_pr"] = expected_pr
         data["active"] = task
         data["attempted"].append(ticket.key)
         self.save()
+        self.scorecard.record(task, "resume" if opts["resume"] else "start")
         return {"run": data["id"], "ticket": asdict(ticket), "workspace": task,
                 "draft": opts["draft"], "documents": self.cfg["documents"]}
 
@@ -207,10 +214,13 @@ class Run:
         task, _ = self.current()
         require(task["phase"] in ("working", "verified", "waiting"),
                 "Reconcile delivery before requesting input")
+        already_waiting = task["phase"] == "waiting"
         task.update(phase="waiting", need=need)
         task.pop("fingerprint", None)
         task.pop("results", None)
         self.save()
+        if not already_waiting:
+            self.scorecard.record(task, "wait")
         return {"run": self.data["id"], "key": task["key"], "phase": task["phase"], "need": need}
 
     def check(self):
@@ -220,12 +230,19 @@ class Run:
         self.save()
         source = self.selected_batch() if self.data.get("batch") else None
         revision = source.revision(task["key"]) if source else None
-        results = ws.verify(path, task, self.cfg["checks"])
-        if source and results["passed"]:
-            require(revision == source.revision(task["key"]), "Selected item changed during verification")
-            task["batch_revision"] = revision
-        self.save()
-        return results
+        attempt = uuid.uuid4().hex
+        self.scorecard.record(task, "verify", attempt)
+        passed = False
+        try:
+            results = ws.verify(path, task, self.cfg["checks"])
+            if source and results["passed"]:
+                require(revision == source.revision(task["key"]), "Selected item changed during verification")
+                task["batch_revision"] = revision
+            self.save()
+            passed = results["passed"]
+            return results
+        finally:
+            self.scorecard.record(task, "passed" if passed else "failed", attempt)
 
     def conclude(self, reason=""):
         task, _ = self.current()
@@ -235,6 +252,7 @@ class Run:
         self.data["outcomes"].append(task)
         self.data["active"] = None
         self.save()
+        self.scorecard.record(task, task["phase"])
         return task
 
     def finish(self, evidence, draft, partial):

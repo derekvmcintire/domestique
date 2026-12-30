@@ -119,4 +119,13 @@ To roll back, check out a known-good commit in a local clone, remove the old mar
 ## Development
 
 - Run `python3 -m unittest discover -s tests -q` from this repository. Tests use disposable repositories, a local bare remote and simulated GitHub responses.
-- To track evaluation results, follow the [worked workflow evaluation](workflow-evals.md).
+
+## Batch scorecard
+
+When a queue or selected batch completes or stops with no eligible item, its summary includes a `scorecard`. It counts distinct items started, delivered locally, published as drafts, or skipped by the run. Pending items are unfinished, non-manual items in the requested queue or selected list that this run has yet to attempt. This includes items held by prerequisites or the run's count limit.
+
+First-attempt verification is the number of measured items that passed their first check divided by the number with a recorded check attempt. An interrupted check counts as an attempt. Retries count subsequent attempts for the same item, including after resume. Median time to verification uses the elapsed time from initial selection to the first successful check, including any waits. Clarification waits count continuous waiting periods, with their measured duration shown separately. Active human time is unavailable.
+
+The scorecard separates published drafts from their observed adoption. It reports each draft as merged, open, closed without merge, or unavailable using pull requests already observed during normal GitHub queue reads. Local and offline runs still report delivery and timing. Missing measurements appear as unavailable, and `items_with_metrics` shows how many items contributed to timing and verification statistics.
+
+The local event files under `domestique/metrics` in the common Git directory record only identifiers, timestamps and structured outcomes. Batch previews leave those files untouched. Historical manual evaluation files remain where they were saved.

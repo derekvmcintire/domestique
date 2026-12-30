@@ -52,6 +52,7 @@ class GitHub:
         self.root = root
         self.cfg = cfg
         self.repo = cfg["repository"]
+        self.pull_states: dict[str, str] = {}
 
     def api(self, path="", *args):
         return command(self.root, "gh", "api", "--hostname", "github.com",
@@ -72,12 +73,25 @@ class GitHub:
 
     def snapshot(self):
         self.check_repository()
-        tickets = github_queue(Markdown(self.root, self.cfg).snapshot(), self.cfg,
-                               self.pages("/issues?state=all&per_page=100"),
-                               self.pages("/pulls?state=all&per_page=100"), self.landed)
+        backlog = Markdown(self.root, self.cfg).snapshot()
+        issues = self.pages("/issues?state=all&per_page=100")
+        pulls = self.pages("/pulls?state=all&per_page=100")
+        tickets = github_queue(backlog, self.cfg, issues, pulls, self.landed)
+        states = {}
+        for pull in pulls:
+            url = pull.get("html_url")
+            if not url:
+                continue
+            if pull.get("merged_at"):
+                states[url] = "merged"
+            elif pull.get("state") == "open":
+                states[url] = "open"
+            elif pull.get("state") == "closed" and "merged_at" in pull:
+                states[url] = "closed_unmerged"
         if "github_project" in self.cfg:
             members, priorities = self.project_items()
-            return project_queue(tickets, members, priorities)
+            tickets = project_queue(tickets, members, priorities)
+        self.pull_states = states
         return tickets
 
     def project_items(self):

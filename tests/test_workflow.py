@@ -19,6 +19,7 @@ from engine.jira import Jira, JiraError
 from engine.project import configure, discover, git, read_config, validate
 from engine.queue import Markdown, github_queue, graph, rows, select
 from engine.run import Run
+from engine.scorecard import NANOSECONDS
 from engine.workspace import branches, worktrees
 
 BACKLOG = """| Ticket | After | Outcome | References | Status |
@@ -387,6 +388,105 @@ class Repo(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run.begin(opts("--draft"))
 
+    def test_queue_scorecard_counts_retries_waits_and_blocked_items(self):
+        times = [100, 110, 111, 120, 140, 150, 160, 170, 180, 190, 200]
+        with patch("engine.scorecard.time_ns", side_effect=[time * NANOSECONDS for time in times]):
+            first = self.run.begin(opts("--until-blocked"))
+            with patch("engine.workspace.verify", return_value={"passed": False, "checks": []}):
+                self.assertFalse(self.run.check()["passed"])
+            self.run.wait("criteria")
+            self.run.wait("data")
+            resumed = Run(self.root, self.cfg)
+            resumed.load(first["run"])
+            self.assertTrue(resumed.check()["passed"])
+            resumed.finish("Synthetic evidence", False, False)
+            self.assertEqual(resumed.pick()["ticket"]["key"], "XX-04")
+            self.assertTrue(resumed.check()["passed"])
+            resumed.conclude("Synthetic deferral")
+        completed = resumed.pick()
+        card = completed["scorecard"]
+        self.assertTrue(completed["complete"])
+        self.assertEqual(completed["skipped"]["XX-02"], "needs XX-01")
+        self.assertEqual(card, {
+            "started": 2, "delivered_local": 1, "drafts_published": 0, "skipped": 1, "pending": 1,
+            "items_with_metrics": 2, "first_verification": {"passed": 1, "checked": 2},
+            "verification_retries": 1, "clarification_waits": 1, "clarification_wait_seconds": 20,
+            "median_seconds_to_verification": 35, "active_human_seconds": None, "draft_states": {},
+            "draft_adoption": {"merged": 0, "open": 0, "closed_unmerged": 0, "unavailable": 0},
+        })
+        event_files = sorted(resumed.scorecard.root.glob("*/*.json"))
+        self.assertEqual(len(event_files), len(times))
+        for event in event_files:
+            self.assertEqual(json.loads(event.read_text()).keys(), {"event", "at", "attempt"})
+        self.assertEqual(resumed.pick()["scorecard"], card)
+        self.assertNotIn("scorecard", self.run.begin(opts("--plan", "--until-blocked")))
+        self.assertEqual(sorted(resumed.scorecard.root.glob("*/*.json")), event_files)
+
+    def test_scorecard_keeps_interrupted_attempt_when_a_new_run_resumes(self):
+        times = [100, 105, 110, 120, 130, 140]
+        with patch("engine.scorecard.time_ns", side_effect=[time * NANOSECONDS for time in times]):
+            started = self.run.begin(opts("XX-01"))
+            task = started["workspace"]
+            self.run.scorecard.record(task, "verify", "interrupted-attempt")
+            resumed = Run(self.root, self.cfg)
+            self.assertEqual(resumed.begin(opts("XX-01", "--resume"))["workspace"]["path"], task["path"])
+            self.assertTrue(resumed.check()["passed"])
+            resumed.finish("Synthetic evidence", False, False)
+        card = resumed.pick()["scorecard"]
+        self.assertEqual(card["started"], 1)
+        self.assertEqual(card["delivered_local"], 1)
+        self.assertEqual(card["first_verification"], {"passed": 0, "checked": 1})
+        self.assertEqual(card["verification_retries"], 1)
+        self.assertEqual(card["median_seconds_to_verification"], 30)
+
+        next(resumed.scorecard.item_directory(task).glob("*.json")).write_text("unreadable synthetic event")
+        corrupt = resumed.pick()["scorecard"]
+        self.assertEqual(corrupt["delivered_local"], 1)
+        self.assertIsNone(corrupt["first_verification"])
+        self.assertIsNone(corrupt["median_seconds_to_verification"])
+
+        git(self.root, "worktree", "remove", task["path"])
+        git(self.root, "branch", "-d", task["branch"])
+        restarted = Run(self.root, self.cfg)
+        restarted.begin(opts("XX-01"))
+        self.assertTrue(restarted.check()["passed"])
+        restarted.finish("Synthetic fresh review", False, False)
+        fresh = restarted.pick()["scorecard"]
+        self.assertEqual(fresh["first_verification"], {"passed": 1, "checked": 1})
+        self.assertEqual(fresh["verification_retries"], 0)
+
+    def test_scorecard_reuses_pull_states_from_queue_reads(self):
+        issues = [issue(number) for number in range(1, 5)]
+        pulls = [pull(1, True), pull(2), {**pull(3), "state": "closed"}]
+        provider = GitHub(self.root, {**self.cfg, "repository": "demo/example"})
+        runner = Run(self.root, self.cfg, provider=provider)
+        outcomes = [{"key": f"XX-0{number}", "branch": f"aw/xx-0{number}", "phase": "published",
+                     "url": f"https://example.org/pull/{number}"} for number in range(1, 5)]
+        runner.data = {"id": "f" * 32, "active": None, "outcomes": outcomes, "options": opts("--until-blocked"),
+                       "attempted": [item["key"] for item in outcomes], "config": self.cfg}
+        with patch.object(provider, "check_repository"), patch.object(provider, "pages",
+                                                                       side_effect=[issues, pulls]) as pages:
+            card = runner.pick()["scorecard"]
+        self.assertEqual([call.args[0] for call in pages.call_args_list],
+                         ["/issues?state=all&per_page=100", "/pulls?state=all&per_page=100"])
+        self.assertEqual(card["drafts_published"], 4)
+        self.assertEqual(card["draft_adoption"], {"merged": 1, "open": 1, "closed_unmerged": 1, "unavailable": 1})
+        self.assertEqual(card["draft_states"], {"XX-01": "merged", "XX-02": "open",
+                                                "XX-03": "closed_unmerged", "XX-04": "unavailable"})
+        self.assertIsNone(card["first_verification"])
+        self.assertIsNone(card["active_human_seconds"])
+
+    def test_scorecard_storage_failure_does_not_stop_work(self):
+        with patch("engine.scorecard.save", side_effect=PermissionError("metrics unavailable")):
+            self.run.begin(opts("XX-01"))
+            self.assertTrue(self.run.check()["passed"])
+            self.run.finish("Synthetic evidence", False, False)
+        card = self.run.pick()["scorecard"]
+        self.assertEqual(card["delivered_local"], 1)
+        self.assertEqual(card["items_with_metrics"], 0)
+        self.assertIsNone(card["first_verification"])
+        self.assertIsNone(card["clarification_wait_seconds"])
+
     def cli(self, *args, input=None):
         return subprocess.run([sys.executable, str(PLUGIN / "domestique.py"), *args],
                               cwd=self.root, input=input, capture_output=True, check=False)
@@ -651,6 +751,10 @@ class Repo(unittest.TestCase):
         result = json.loads(self.cli("next", run).stdout)
         self.assertTrue(result["complete"])
         self.assertEqual(result["skipped"]["SECOND"], "needs FIRST")
+        self.assertEqual(result["scorecard"]["started"], 1)
+        self.assertEqual(result["scorecard"]["delivered_local"], 1)
+        self.assertEqual(result["scorecard"]["pending"], 1)
+        self.assertEqual(result["scorecard"]["first_verification"], {"passed": 1, "checked": 1})
 
     def test_selected_batch_checks_completion_against_current_definition(self):
         items = [{"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []},
