@@ -18,10 +18,15 @@ class Packaging(unittest.TestCase):
                 self.assertEqual(entry["name"], meta["name"])
                 self.assertIn('VERSION = "' + meta["version"] + '"',
                               (base / "engine/__init__.py").read_text())
-            for name in ("start-work", "setup-workflow", "workflow-doctor", "review-work"):
+            for name in ("start-work", "setup-workflow", "workflow-doctor", "review-work", "project-brief"):
                 skill = base / "skills" / name / "SKILL.md"
                 self.assertIn(f"name: {name}\n", skill.read_text())
                 self.assertTrue((skill.parent / "../../domestique.py").is_file())
+
+            brief = base / "skills/project-brief/SKILL.md"
+            for resource in ("../../templates/requirements.md", "references/examples.md"):
+                self.assertIn(f"]({resource})", brief.read_text())
+                self.assertTrue((brief.parent / resource).is_file())
 
     def test_eval(self):
         records = [{"outcome": "first", "minutes": 5, "tokens": 100},

@@ -38,10 +38,11 @@ Open the project and run **`$setup-workflow`** in Codex or **`/domestique:setup-
 
 ## What to ask for
 
-Use these requests in Codex. In Claude Code, use `/domestique:start-work` or `/domestique:review-work` with the same arguments.
+Use these requests in Codex. In Claude Code, use the corresponding `/domestique:<skill>` command with the same arguments.
 
 | Request | What happens |
 |---|---|
+| `$project-brief` | Turn a project idea or feature notes into a Markdown brief. Use `/domestique:project-brief` in Claude Code. |
 | `$start-work --plan --until-blocked` | Preview the queue and see why tickets are excluded before creating any worktrees. |
 | `$start-work` | Implement the next eligible ticket locally. |
 | `$start-work --task` | Paste a task on the following lines or in your next message. Works with or without a backlog. |
