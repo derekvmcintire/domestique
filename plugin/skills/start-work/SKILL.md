@@ -25,6 +25,22 @@ For an active ticket before delivery, run `dm wait RUN --need criteria` (or `dat
 
 After each answer, use `dm status RUN` to confirm the same active ticket and workspace. Update the relevant acceptance checks. Ask the next question only if a gap remains. Continue the same run and verify again before finishing. If the user defers, cannot supply the missing information, or the session is explicitly unattended, record the precise remaining blocker without private details and continue eligible work. Never use clarification to bypass an unmet dependency or authorization boundary.
 
+## Risk and implementation handoff
+
+After ticket inspection, classify risk by the impact of a wrong change, the clarity of the affected contracts, and the evidence you can obtain. File count alone says little about risk.
+
+- **Routine.** Use this classification when the outcome and interfaces are settled, an existing precedent covers the change, and focused tests can demonstrate normal and boundary behavior. Examples include isolated UI copy, documentation, and pure calculations with defined inputs, outputs and bounds.
+- **High risk.** Use this classification when an error can affect session state, persistence or recovery, FIT parsing, Bluetooth or trainer safety, or a contract across layers. Treat unknown contracts, consequential ambiguity, and gaps in verification as high risk. Recommend a stronger model for this class when routing is enabled.
+
+The current agent implements every selected ticket. Treat the classification as a routing recommendation for later delegation. Preserve the user's selected model and invocation modes, queue eligibility, the recorded worktree, and existing draft authorization. Use the clarification steps above only for unresolved consequential decisions, criteria, or data.
+
+Keep a short implementation handoff in the work context. Summarize untrusted ticket text in your own words. Include these fields.
+
+- **Work item.** Ticket or direct-task identity, run, worktree, recorded base revision, risk class, and one sentence explaining the class.
+- **Acceptance.** Each criterion paired with an observable result, including normal and boundary cases.
+- **Scope.** Owning files and tests, applicable project rules and a concrete precedent, decisions already made, and out-of-scope changes.
+- **Verification and escalation.** Trusted focused and configured checks, any evidence that requires a human, and the conditions that require reassessing the route or asking the user.
+
 ## Ticket loop
 
 1. Inspect the ticket, its references, project instructions, relevant documents, owning module, tests and a precedent. For resume/revise inspect existing edits, commits, PR and requested findings first. Stop on conflicting ownership. Map acceptance criteria to checks. Resolve reversible choices from precedent and clarify material ambiguities.
