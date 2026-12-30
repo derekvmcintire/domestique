@@ -870,6 +870,7 @@ class Repo(unittest.TestCase):
         content = html_path.read_text()
         self.assertIn("renamed &lt;file&gt;", content)
         self.assertIn("Review notes are unavailable", content)
+        self.assertIn("Recommendation unavailable", content)
         self.assertNotRegex(content, "private source text|untracked content|ignored content")
         self.assertEqual(git(path, "status", "--porcelain=v1", "-z"), before)
 
@@ -904,6 +905,7 @@ class Repo(unittest.TestCase):
         self.assertLess(content.index("page.py:1"), content.index("support.py:2"))
         self.assertNotIn("private source", content)
         self.assertNotIn("Untested behavior", content)
+        self.assertIn("Recommendation unavailable", content)
 
         targets = re.findall(r' href="([^"]+)"', content)
         anchors = set(re.findall(r' id="([^"]+)"', content))
@@ -920,6 +922,105 @@ class Repo(unittest.TestCase):
         result = self.cli("report", first["run"], "--output", str(inside))
         self.assertIn(b"outside the repository", result.stderr)
         self.assertFalse(inside.exists())
+
+    def test_walkthrough_review_recommendation_follows_current_evidence(self):
+        comparison = ("report", "--base", "main", "--head", "HEAD")
+        facts = json.loads(self.cli(*comparison, "--metadata").stdout)
+        self.assertEqual(facts["file_count"], 0)
+        criteria = [{"criterion": "Preserve saved drafts", "status": "met",
+                     "evidence": "Saved drafts are identical in both revisions."}]
+        passing = {"name": "Draft round trip", "status": "passed", "evidence": "Fixture matched."}
+        unavailable = {**passing, "status": "unavailable", "evidence": "CI results are pending."}
+        manual = {"name": "Check the confirmation screen", "status": "pending",
+                  "evidence": "Expected the saved draft to appear after reload."}
+        defect = {"severity": "blocker", "path": "draft.py", "line": 8, "trigger": "Retry a save",
+                  "impact": "The draft is lost.", "verification": "Save twice and reload."}
+        suggestion = {**defect, "severity": "low", "trigger": "Read the label",
+                      "impact": "The label is ambiguous.", "verification": "Read the button copy."}
+        gap = {**defect, "severity": "info", "impact": "Recovery coverage is incomplete."}
+        unknown = {**gap, "impact": "The fixture omits an older format."}
+        notes = self.root.parent / "review-notes.json"
+        scenarios = [
+            ("clean", criteria, {"suggestions": [suggestion]}, [passing], [],
+             "Ship", ("Met criterion", "Suggestions")),
+            ("blocker with passing checks", criteria, {"defects": [defect]}, [passing], [manual],
+             "Fix first", ("Confirmed defects", "draft.py:8", "Retry a save", "The draft is lost.",
+                           "Save twice and reload.", "Pending check", manual["evidence"])),
+            ("no acceptance evidence", [], {}, [passing], [],
+             "Verify further", ("needs evidence for in-scope acceptance criteria",)),
+            ("incomplete acceptance", [{**criteria[0], "status": "unverified"}], {}, [passing], [],
+             "Verify further", ("Unverified criterion",)),
+            ("unavailable check alongside a pass", criteria, {}, [passing, unavailable], [],
+             "Verify further", ("Unavailable check", "CI results are pending.")),
+            ("unresolved findings", criteria, {"coverage_gaps": [gap], "unknowns": [unknown]},
+             [passing], [], "Verify further", ("Coverage gaps", "Unknowns")),
+            ("failed criterion alongside a pass", [*criteria, {**criteria[0], "status": "unmet"}], {},
+             [passing], [], "Fix first", ("Unmet criterion",)),
+            ("failed manual check", criteria, {}, [passing], [{**manual, "status": "failed"}],
+             "Fix first", ("Failed check",)),
+        ]
+        for case, acceptance, findings, checks, manual_checks, verdict, details in scenarios:
+            with self.subTest(case=case):
+                notes.write_text(json.dumps({
+                    "schema": 1, "basis": facts["basis"], "purpose": "Synthetic review",
+                    "approach": "Compare revisions", "fit": "Check the acceptance criteria",
+                    "criteria": acceptance, "review": {"findings": findings, "checks": checks,
+                                                       "manual_checks": manual_checks},
+                }))
+                result = self.cli(*comparison, "--notes", str(notes))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                html = Path(json.loads(result.stdout)["path"]).read_text()
+                self.assertRegex(html, f'id="recommendation".*?<strong>{verdict}</strong>')
+                for detail in details:
+                    self.assertIn(detail, html)
+
+    def test_walkthrough_review_requires_matching_basis_and_escapes_feedback(self):
+        first = self.run.begin(opts())
+        path = Path(first["workspace"]["path"])
+        (path / "draft.py").write_text("synthetic change")
+        comparison = ("report", first["run"])
+        facts = json.loads(self.cli(*comparison, "--metadata").stdout)
+        notes = self.root.parent / "review-notes.json"
+        payload = {
+            "schema": 1, "basis": facts["basis"], "purpose": "Synthetic review", "approach": "Compare changes",
+            "fit": "Review drafts", "review": {
+                "findings": {"defects": [{"severity": "blocker", "path": "draft.py", "symbol": "save",
+                                          "trigger": "Retry", "impact": "Loses the draft",
+                                          "verification": "Save a draft twice."}]},
+                "checks": [], "manual_checks": [], "feedback": ["Missed <script>fixture</script>"],
+            },
+        }
+        notes.write_text(json.dumps(payload))
+        command = (*comparison, "--notes", str(notes))
+        result = self.cli(*command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        html = Path(json.loads(result.stdout)["path"]).read_text()
+        self.assertIn('href="#change-0"><code>draft.py</code></a> <code>save</code>', html)
+        self.assertIn("Missed &lt;script&gt;fixture&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+
+        finding = payload["review"]["findings"]["defects"][0]
+        for fields, message in (({"symbol": "", "line": True}, b"line number or a symbol"),
+                                ({"path": "../draft.py"}, b"repository-relative path")):
+            with self.subTest(fields=fields):
+                invalid = {**payload["review"], "findings": {"defects": [{**finding, **fields}]}}
+                notes.write_text(json.dumps({**payload, "review": invalid}))
+                self.assertIn(message, self.cli(*command).stderr)
+
+        output = self.root.parent / "stale-review.html"
+        for field in ("base", "head"):
+            notes.write_text(json.dumps({**payload, "basis": {**facts["basis"], field: "0" * 40}}))
+            self.assertIn(b"notes do not match", self.cli(*command).stderr)
+        notes.write_text(json.dumps(payload))
+        (path / "draft.py").write_text("new synthetic change")
+        changed = json.loads(self.cli(*comparison, "--metadata").stdout)
+        self.assertEqual(changed["basis"]["base"], facts["basis"]["base"])
+        self.assertEqual(changed["basis"]["head"], facts["basis"]["head"])
+        self.assertNotEqual(changed["basis"]["fingerprint"], facts["basis"]["fingerprint"])
+        stale = self.cli(*command, "--output", str(output))
+        self.assertEqual(stale.returncode, 2)
+        self.assertIn(b"notes do not match", stale.stderr)
+        self.assertFalse(output.exists())
 
     def test_walkthrough_compares_locally_available_refs(self):
         clean = json.loads(self.cli("report", "--base", "main", "--head", "HEAD", "--metadata").stdout)

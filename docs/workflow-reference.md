@@ -70,6 +70,38 @@ Use `--metadata` to read facts and the `basis` without creating a file. The host
 
 Criterion statuses are `met`, `unmet`, `unverified`, and `out of scope`. Step kinds are `new`, `changed`, `structural`, and `supporting`. Optional `risks`, `untested`, `indirect`, `generated`, and `questions` fields are arrays of text. Optional `terms` is an array of objects with `term` and `meaning`. Without notes, the report includes the comparison facts and indicates that review notes are unavailable.
 
+### Review recommendations
+
+Use `$review-work RUN --report --review` for a fresh read-only review. Add `--save-review FILE` to keep the notes in a new private file outside the checkout. Use `$review-work RUN --report --review-file FILE` to reuse saved notes, or supply the file directly to `report --notes FILE`. Both paths require an exact match on the base, head and local fingerprint. Generate a fresh review after any of those values changes.
+
+Add the optional `review` object to the notes document to include a recommendation. The recommendation uses the same `criteria` entries as the walkthrough.
+
+```json
+{
+  "findings": {
+    "coverage_gaps": [{
+      "severity": "medium",
+      "path": "app.py",
+      "symbol": "save",
+      "trigger": "Reload a saved draft.",
+      "impact": "Draft restoration still needs evidence.",
+      "verification": "Save a draft, reload and confirm the text is restored."
+    }]
+  },
+  "checks": [{"name": "Unit tests", "status": "passed", "evidence": "Draft serialization cases passed."}],
+  "manual_checks": [{
+    "name": "Draft restoration",
+    "status": "pending",
+    "evidence": "Reload a saved draft. Confirm its text persists before merging."
+  }],
+  "feedback": ["Check restoration as well as serialization when reviewing drafts."]
+}
+```
+
+Finding groups are `defects`, `suggestions`, `coverage_gaps` and `unknowns`. Each finding takes a severity of `blocker`, `high`, `medium`, `low` or `info` and can specify a positive `line` alongside or in place of `symbol`. Checks use `passed`, `failed` or `unavailable`. Manual checks also accept `pending`. Use empty lists when no checks apply and omit `feedback` when no reviewer feedback was requested.
+
+The report recommends **Fix first** for blocker or high-severity confirmed defects, unmet criteria or checks that show a product failure. Otherwise it recommends **Verify further** for missing acceptance evidence, coverage gaps, unknowns or outstanding checks. **Ship** requires evidence that every in-scope criterion was met. A report without structured review evidence shows that a recommendation is unavailable.
+
 ## Inspect or recover a run
 
 Run the engine from the original checkout. In these examples, `DM` is the absolute path to the clone’s `plugin/domestique.py`, and `RUN` is the run ID reported by the agent.

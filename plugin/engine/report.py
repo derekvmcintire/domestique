@@ -4,12 +4,13 @@ import os
 import re
 import tempfile
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from . import workspace as ws
 from .project import require
 from .queue import KEY, Ticket
 from .report_html import render
+from .report_review import has_text, positive_line, relative_path, validate_review
 
 SCHEMA = 1
 CRITERIA = {"met", "unmet", "unverified", "out of scope"}
@@ -114,15 +115,11 @@ def collect(root, task=None, *, base_ref=None, head_ref=None):
             "file_count": len({change["path"] for change in changes}), "changes": changes}
 
 
-def has_text(record, *keys):
-    return isinstance(record, dict) and all(
-        isinstance(record.get(key), str) and record[key].strip() for key in keys)
-
-
 def validate_notes(notes, basis):
     require(isinstance(notes, dict) and type(notes.get("schema")) is int and notes["schema"] == SCHEMA,
             "Unsupported walkthrough notes schema")
-    require(notes.get("basis") == basis, "Walkthrough notes do not match the current comparison")
+    require(notes.get("basis") == basis,
+            "Walkthrough notes do not match the current comparison. Refresh the notes")
     require(has_text(notes, "purpose", "approach", "fit"), "Supply purpose, approach and ticket fit")
     criteria = notes.get("criteria", [])
     require(isinstance(criteria, list) and all(
@@ -136,9 +133,7 @@ def validate_notes(notes, basis):
         for step in flow["steps"]:
             require(has_text(step, "kind", "behavior", "path", "symbol") and step["kind"] in STEP_KINDS,
                     "Each step needs a behavior, kind, file path and symbol")
-            file = PurePosixPath(step["path"])
-            require(not file.is_absolute() and ".." not in file.parts and str(file) != "."
-                    and type(step.get("line")) is int and step["line"] >= 1,
+            require(relative_path(step["path"]) and positive_line(step.get("line")),
                     "Use a repository-relative file path and positive line number for each step")
     for name in NOTE_LISTS:
         values = notes.get(name, [])
@@ -147,6 +142,8 @@ def validate_notes(notes, basis):
     terms = notes.get("terms", [])
     require(isinstance(terms, list) and all(has_text(term, "term", "meaning") for term in terms),
             "Each term needs a meaning")
+    if "review" in notes:
+        validate_review(notes["review"])
     return notes
 
 
