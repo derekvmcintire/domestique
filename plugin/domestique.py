@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from engine import VERSION
+from engine.attempts import compare_attempts
 from engine.project import configure, discover, doctor, git, read_config, require
 from engine.queue import KEY
 from engine.report import report
@@ -17,6 +18,9 @@ def parser():
     p = argparse.ArgumentParser(allow_abbrev=False)
     p.add_argument("--version", action="version", version=VERSION)
     sub = p.add_subparsers(dest="action", required=True)
+    compare = sub.add_parser("compare-attempts", allow_abbrev=False)
+    compare.add_argument("--control", type=Path, nargs="+", required=True)
+    compare.add_argument("--candidate", type=Path, nargs="+", required=True)
     sub.add_parser("discover")
     setup = sub.add_parser("configure", allow_abbrev=False)
     setup.add_argument("proposal", type=Path)
@@ -114,6 +118,8 @@ def selected_item(text):
 
 
 def execute(args):
+    if args.action == "compare-attempts":
+        return compare_attempts(args.control, args.candidate)
     root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
     if args.action == "discover":
         return discover(root)
