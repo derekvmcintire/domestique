@@ -36,6 +36,8 @@ Open the project and run **`$setup-workflow`** in Codex or **`/domestique:setup-
    - Should the agent be allowed to open a draft PR when you ask?
 3. **You review the proposed files and commands.** Once you approve, Domestique saves `.workflow/config.json`, checks prerequisites and runs a preview. Setup ends before implementation. You can commit the config to share these choices with your team.
 
+Try both tutorials in a disposable seed library project. [Set up your first local ticket](docs/first-local-ticket.md) walks through setup and local delivery. [Evaluate one setup change](docs/evaluate-one-change.md) compares two runs using the same baseline.
+
 ## What to ask for
 
 Use these requests in Codex. In Claude Code, use the corresponding `/domestique:<skill>` command with the same arguments.
