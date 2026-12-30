@@ -110,6 +110,47 @@ class Queue(unittest.TestCase):
                          ["XX-04"])
         self.assertEqual(select(tickets, opts(), {"aw/xx-01"}, [])["eligible"], ["XX-04"])
 
+    def test_worked_breakdown_resolves_prerequisites_for_markdown_and_github(self):
+        example = (PLUGIN / "skills/work-breakdown/references/examples.md").read_text()
+        source, proposal = example.split("\n## Tracker proposal\n", maxsplit=1)
+        for private in ("PRIVATE-PLAN-TITLE", "PRIVATE-PLAN-LINK", "PRIVATE-PLAN-EXCERPT"):
+            self.assertIn(private, source)
+            self.assertNotIn(private, proposal)
+        self.assertIn("Afternoon repair with count 0", proposal)
+        self.assertIn("No sessions to export", proposal)
+        self.assertIn("Deferred pending maintainer decision", proposal)
+
+        prerequisites = ["EXPORT-01", "EXPORT-02"]
+        downstream = "EXPORT-03"
+        depends = re.search(r"^Depends on: #\d+, #\d+$", proposal, re.MULTILINE)
+        self.assertIsNotNone(depends)
+        for completed, expected in (
+            ([], prerequisites),
+            (prerequisites[:1], prerequisites[1:]),
+            (prerequisites[1:], prerequisites[:1]),
+            (prerequisites, [downstream]),
+        ):
+            tickets = graph(rows(proposal))
+            closed_numbers = []
+            issues = []
+            for number, key in enumerate([*prerequisites, downstream], start=101):
+                done = key in completed
+                tickets[key].done = done
+                issues.append(issue(number, title=f"[{key}] Synthetic export work",
+                                    body=depends.group() if key == downstream else "",
+                                    state="closed" if done else "open"))
+                if done:
+                    closed_numbers.append(number)
+            github = github_queue({}, self.cfg, issues, [pull(number, True) for number in closed_numbers])
+            for provider, queue in (("Markdown", tickets), ("GitHub", github)):
+                with self.subTest(provider=provider, completed=completed):
+                    self.assertEqual(queue[downstream].after, prerequisites)
+                    selected = select(queue, opts("--until-blocked"), set(), [])
+                    self.assertEqual(selected["eligible"], expected)
+                    if completed != prerequisites:
+                        missing = [key for key in prerequisites if key not in completed]
+                        self.assertEqual(selected["skipped"][downstream], "needs " + ", ".join(missing))
+
     def test_merge_evidence(self):
         for state, prs, ready in [("open", [pull(1)], False), ("closed", [], False),
                                   ("closed", [pull(1, True)], True)]:
@@ -442,6 +483,55 @@ class Repo(unittest.TestCase):
     def cli(self, *args, input=None):
         return subprocess.run([sys.executable, str(PLUGIN / "domestique.py"), *args],
                               cwd=self.root, input=input, capture_output=True, check=False)
+
+    def test_implementation_routing_preserves_the_active_item_and_queue(self):
+        started = self.run.begin(opts("--until-blocked"))
+        run_id, task = started["run"], started["workspace"]
+        command = ("route-implementation", run_id)
+        before = self.cli("status", run_id).stdout
+        role = Path(".codex/agents/domestique_implementation.toml")
+        role_file = self.root / role
+        role_file.parent.mkdir(parents=True)
+        result = self.cli(*command, "--risk", "routine", "--worker-available")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("project implementation agent is unavailable", json.loads(result.stdout)["reason"])
+        role_file.write_bytes((PLUGIN.parent / role).read_bytes())
+
+        for flags, route, reason in (
+            (("--risk", "routine", "--worker-available"), "worker", None),
+            (("--risk", "high", "--worker-available"), "parent", "High-risk implementation"),
+            (("--risk", "routine"), "parent", "host could not confirm"),
+            (("--risk", "routine", "--worker-available", "--no-delegate"), "parent", "opted out"),
+        ):
+            with self.subTest(flags=flags):
+                result = self.cli(*command, *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                decision = json.loads(result.stdout)
+                self.assertEqual(decision["route"], route)
+                self.assertEqual(decision["run"], run_id)
+                self.assertEqual(decision["key"], task["key"])
+                self.assertEqual(decision["workspace"], task["path"])
+                self.assertEqual(decision["base"], task["base"])
+                if reason:
+                    self.assertIn(reason, decision["reason"])
+                    self.assertNotIn("agent", decision)
+                else:
+                    self.assertEqual(decision["agent"], role.stem)
+        self.assertEqual(self.cli("status", run_id).stdout, before)
+        self.assertEqual(git(Path(task["path"]), "status", "--short"), "")
+
+        self.assertEqual(self.cli("wait", run_id, "--need", "criteria").returncode, 0)
+        result = self.cli(*command, "--risk", "routine", "--worker-available")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["route"], "parent")
+        self.assertIn("current phase", json.loads(result.stdout)["reason"])
+
+        record = self.run.store / "xx-01.json"
+        newer = {**json.loads(record.read_text()), "run": "new-owner"}
+        record.write_text(json.dumps(newer))
+        result = self.cli(*command, "--risk", "routine", "--worker-available")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"newer run has taken over", result.stderr)
 
     def no_backlog(self, *, drafts=False):
         cfg = {**self.cfg, "provider": "none", "backlog": "", "allow_drafts": drafts}
@@ -922,6 +1012,7 @@ class Repo(unittest.TestCase):
         content = html_path.read_text()
         self.assertIn("renamed &lt;file&gt;", content)
         self.assertIn("Review notes are unavailable", content)
+        self.assertIn("Recommendation unavailable", content)
         self.assertNotRegex(content, "private source text|untracked content|ignored content")
         self.assertEqual(git(path, "status", "--porcelain=v1", "-z"), before)
 
@@ -956,6 +1047,7 @@ class Repo(unittest.TestCase):
         self.assertLess(content.index("page.py:1"), content.index("support.py:2"))
         self.assertNotIn("private source", content)
         self.assertNotIn("Untested behavior", content)
+        self.assertIn("Recommendation unavailable", content)
 
         targets = re.findall(r' href="([^"]+)"', content)
         anchors = set(re.findall(r' id="([^"]+)"', content))
@@ -972,6 +1064,105 @@ class Repo(unittest.TestCase):
         result = self.cli("report", first["run"], "--output", str(inside))
         self.assertIn(b"outside the repository", result.stderr)
         self.assertFalse(inside.exists())
+
+    def test_walkthrough_review_recommendation_follows_current_evidence(self):
+        comparison = ("report", "--base", "main", "--head", "HEAD")
+        facts = json.loads(self.cli(*comparison, "--metadata").stdout)
+        self.assertEqual(facts["file_count"], 0)
+        criteria = [{"criterion": "Preserve saved drafts", "status": "met",
+                     "evidence": "Saved drafts are identical in both revisions."}]
+        passing = {"name": "Draft round trip", "status": "passed", "evidence": "Fixture matched."}
+        unavailable = {**passing, "status": "unavailable", "evidence": "CI results are pending."}
+        manual = {"name": "Check the confirmation screen", "status": "pending",
+                  "evidence": "Expected the saved draft to appear after reload."}
+        defect = {"severity": "blocker", "path": "draft.py", "line": 8, "trigger": "Retry a save",
+                  "impact": "The draft is lost.", "verification": "Save twice and reload."}
+        suggestion = {**defect, "severity": "low", "trigger": "Read the label",
+                      "impact": "The label is ambiguous.", "verification": "Read the button copy."}
+        gap = {**defect, "severity": "info", "impact": "Recovery coverage is incomplete."}
+        unknown = {**gap, "impact": "The fixture omits an older format."}
+        notes = self.root.parent / "review-notes.json"
+        scenarios = [
+            ("clean", criteria, {"suggestions": [suggestion]}, [passing], [],
+             "Ship", ("Met criterion", "Suggestions")),
+            ("blocker with passing checks", criteria, {"defects": [defect]}, [passing], [manual],
+             "Fix first", ("Confirmed defects", "draft.py:8", "Retry a save", "The draft is lost.",
+                           "Save twice and reload.", "Pending check", manual["evidence"])),
+            ("no acceptance evidence", [], {}, [passing], [],
+             "Verify further", ("needs evidence for in-scope acceptance criteria",)),
+            ("incomplete acceptance", [{**criteria[0], "status": "unverified"}], {}, [passing], [],
+             "Verify further", ("Unverified criterion",)),
+            ("unavailable check alongside a pass", criteria, {}, [passing, unavailable], [],
+             "Verify further", ("Unavailable check", "CI results are pending.")),
+            ("unresolved findings", criteria, {"coverage_gaps": [gap], "unknowns": [unknown]},
+             [passing], [], "Verify further", ("Coverage gaps", "Unknowns")),
+            ("failed criterion alongside a pass", [*criteria, {**criteria[0], "status": "unmet"}], {},
+             [passing], [], "Fix first", ("Unmet criterion",)),
+            ("failed manual check", criteria, {}, [passing], [{**manual, "status": "failed"}],
+             "Fix first", ("Failed check",)),
+        ]
+        for case, acceptance, findings, checks, manual_checks, verdict, details in scenarios:
+            with self.subTest(case=case):
+                notes.write_text(json.dumps({
+                    "schema": 1, "basis": facts["basis"], "purpose": "Synthetic review",
+                    "approach": "Compare revisions", "fit": "Check the acceptance criteria",
+                    "criteria": acceptance, "review": {"findings": findings, "checks": checks,
+                                                       "manual_checks": manual_checks},
+                }))
+                result = self.cli(*comparison, "--notes", str(notes))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                html = Path(json.loads(result.stdout)["path"]).read_text()
+                self.assertRegex(html, f'id="recommendation".*?<strong>{verdict}</strong>')
+                for detail in details:
+                    self.assertIn(detail, html)
+
+    def test_walkthrough_review_requires_matching_basis_and_escapes_feedback(self):
+        first = self.run.begin(opts())
+        path = Path(first["workspace"]["path"])
+        (path / "draft.py").write_text("synthetic change")
+        comparison = ("report", first["run"])
+        facts = json.loads(self.cli(*comparison, "--metadata").stdout)
+        notes = self.root.parent / "review-notes.json"
+        payload = {
+            "schema": 1, "basis": facts["basis"], "purpose": "Synthetic review", "approach": "Compare changes",
+            "fit": "Review drafts", "review": {
+                "findings": {"defects": [{"severity": "blocker", "path": "draft.py", "symbol": "save",
+                                          "trigger": "Retry", "impact": "Loses the draft",
+                                          "verification": "Save a draft twice."}]},
+                "checks": [], "manual_checks": [], "feedback": ["Missed <script>fixture</script>"],
+            },
+        }
+        notes.write_text(json.dumps(payload))
+        command = (*comparison, "--notes", str(notes))
+        result = self.cli(*command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        html = Path(json.loads(result.stdout)["path"]).read_text()
+        self.assertIn('href="#change-0"><code>draft.py</code></a> <code>save</code>', html)
+        self.assertIn("Missed &lt;script&gt;fixture&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+
+        finding = payload["review"]["findings"]["defects"][0]
+        for fields, message in (({"symbol": "", "line": True}, b"line number or a symbol"),
+                                ({"path": "../draft.py"}, b"repository-relative path")):
+            with self.subTest(fields=fields):
+                invalid = {**payload["review"], "findings": {"defects": [{**finding, **fields}]}}
+                notes.write_text(json.dumps({**payload, "review": invalid}))
+                self.assertIn(message, self.cli(*command).stderr)
+
+        output = self.root.parent / "stale-review.html"
+        for field in ("base", "head"):
+            notes.write_text(json.dumps({**payload, "basis": {**facts["basis"], field: "0" * 40}}))
+            self.assertIn(b"notes do not match", self.cli(*command).stderr)
+        notes.write_text(json.dumps(payload))
+        (path / "draft.py").write_text("new synthetic change")
+        changed = json.loads(self.cli(*comparison, "--metadata").stdout)
+        self.assertEqual(changed["basis"]["base"], facts["basis"]["base"])
+        self.assertEqual(changed["basis"]["head"], facts["basis"]["head"])
+        self.assertNotEqual(changed["basis"]["fingerprint"], facts["basis"]["fingerprint"])
+        stale = self.cli(*command, "--output", str(output))
+        self.assertEqual(stale.returncode, 2)
+        self.assertIn(b"notes do not match", stale.stderr)
+        self.assertFalse(output.exists())
 
     def test_walkthrough_compares_locally_available_refs(self):
         clean = json.loads(self.cli("report", "--base", "main", "--head", "HEAD", "--metadata").stdout)

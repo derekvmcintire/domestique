@@ -50,7 +50,8 @@ def parser():
     batch.add_argument("--plan", action="store_true", help="Preview a list from stdin without writes")
     batch.add_argument("--resume", metavar="RUN", help="Review or reconcile a new list for an existing batch")
     batch.add_argument("--accept-active-changes", action="store_true")
-    for name in ("next", "status", "task", "batch-item", "resume-task", "verify", "wait", "skip", "finish"):
+    for name in ("next", "status", "task", "batch-item", "resume-task", "verify", "wait", "skip", "finish",
+                 "route-implementation"):
         s = sub.add_parser(name, allow_abbrev=False)
         s.add_argument("run")
         if name == "batch-item":
@@ -66,6 +67,11 @@ def parser():
                            type=Path)
             s.add_argument("--draft", action="store_true")
             s.add_argument("--partial", action="store_true")
+        if name == "route-implementation":
+            s.add_argument("--risk", required=True, choices=("routine", "high"))
+            s.add_argument("--worker-available", action="store_true",
+                           help="The host confirmed the configured Codex worker is usable")
+            s.add_argument("--no-delegate", action="store_true")
     return p
 
 
@@ -142,6 +148,8 @@ def execute(args):
     runner.load(args.run)
     if args.action == "status":
         return runner.data
+    if args.action == "route-implementation":
+        return runner.route_implementation(args.risk, args.worker_available, args.no_delegate)
     if args.action == "batch-item":
         return runner.batch_item(args.id)
     if args.action == "task":
