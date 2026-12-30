@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from http.client import IncompleteRead
 from pathlib import Path
-from urllib.error import HTTPError
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugin"
 sys.path.insert(0, str(PLUGIN))
@@ -276,10 +276,10 @@ class JiraQueue(unittest.TestCase):
             ({"issues": [], "isLast": False}, "incomplete pagination"),
             (ValueError("interrupted"), "interrupted"),
         ):
-            with self.subTest(message=message):
-                with patch.object(self.jira, "api", side_effect=jira_api([first, reply])), \
-                        self.assertRaisesRegex(ValueError, message):
-                    self.jira.snapshot()
+            with self.subTest(message=message), \
+                    patch.object(self.jira, "api", side_effect=jira_api([first, reply])), \
+                    self.assertRaisesRegex(ValueError, message):
+                self.jira.snapshot()
 
     def test_http_failures_do_not_return_credentials_or_error_payloads(self):
         for error, message in (

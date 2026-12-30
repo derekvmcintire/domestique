@@ -67,7 +67,7 @@ class Jira:
         if not entry or not entry[0] or not entry[2]:
             raise ValueError(f"Missing Jira email and API token for {host} in .netrc")
         email, _, token = entry
-        return "Basic " + b64encode(f"{email}:{token}".encode("utf-8")).decode("ascii")
+        return "Basic " + b64encode(f"{email}:{token}".encode()).decode("ascii")
 
     def api(self, endpoint, **params):
         url = self.site + "/rest/api/3/" + endpoint
