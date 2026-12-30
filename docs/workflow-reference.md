@@ -87,12 +87,21 @@ Run the engine from the original checkout. In these examples, `DM` is the absolu
 - The agent requests draft delivery at both start (or resume) and finish. It reviews the diff and supplies sanitized evidence for the PR. Domestique leaves merging to you.
 - If publication was interrupted, check the remote branch and PR before retrying. Run records and worktrees live under `domestique/runs` and `domestique/trees` in the common Git directory. A verified draft can release a newly created, clean worktree. Ignored files prevent cleanup. Preserve local edits before removing a worktree manually.
 
-## Implementation handoff examples
+## Implementation routing in Codex
 
-These sample tickets illustrate the risk classification in the start-work skill. The run IDs, base revisions, files, and tests are synthetic. The same agent handles either class today.
+Install the [project agent definition](../.codex/agents/domestique_implementation.toml) at `.codex/agents/domestique_implementation.toml` in the original project checkout and open a Codex session that loads that project's agents. Configure `model` and `model_reasoning_effort` in that file. The supplied definition selects GPT-6.2 Sol with medium reasoning effort. Codex custom roles inherit the parent session's permissions. [Codex subagent configuration](https://learn.chatgpt.com/docs/agent-configuration/subagents)
+
+Run `$start-work --until-blocked --draft` to use the configured agent for eligible routine implementation and publish drafts after parent verification. The same routing applies to local work and individual tickets, such as `$start-work '#42' --draft`. Add `--no-delegate` to keep the whole invocation on the parent. Plan requests stop after preview.
+
+The parent resolves scope, checks ownership, and confirms that the host can start the project role with the configured model and effort in the recorded worktree. The worker edits that worktree and runs focused checks. The parent waits for the worker, verifies the result and handles delivery. High-risk work and unresolved decisions stay on the parent. Clients without the project role, configured model or worktree access continue on the parent and report the reason. This includes sandboxes that deny the worker writes under the common Git directory where Domestique keeps its worktrees.
+
+### Implementation handoff examples
+
+The run IDs, base revisions, files, and tests in these examples are synthetic.
 
 ### Routine · Clarify a skipped-ticket label
 
+- **Route.** Delegate after confirming the configured project agent is available and the worktree belongs to this run.
 - **Work item.** DEMO-1, run `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, worktree `.git/domestique/trees/demo-1`, base `1111111111111111111111111111111111111111`. The copy change uses an established label mapping and has a focused assertion.
 - **Acceptance.** The skipped row displays “Skipped” and keeps its existing reason. Completed rows and rows with a missing reason render as before.
 - **Scope.** Own `ui/queue_labels.py` and `tests/test_queue_labels.py`. Follow the repository test instructions and the existing completed-row label mapping. Change the displayed string only. Queue state, sorting and transitions are outside this ticket.
@@ -100,6 +109,7 @@ These sample tickets illustrate the risk classification in the start-work skill.
 
 ### High risk · Restore a session after reconnect
 
+- **Route.** Keep implementation on the parent.
 - **Work item.** DEMO-2, run `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, worktree `.git/domestique/trees/demo-2`, base `2222222222222222222222222222222222222222`. A change crosses persisted session state and trainer control. An incorrect restore can apply a stale target. This is a candidate for a stronger model.
 - **Acceptance.** Current sessions restore their saved progress once after reconnect. An expired session or a repeated reconnect leaves trainer output idle until the normal confirmation step.
 - **Scope.** Own `session/recovery.py`, `trainer/controller.py`, and `tests/test_recovery.py`. Follow the existing explicit-start gate and fake-trainer test precedent. Retain the storage schema and command protocol. Firmware changes and live hardware testing are outside scope.

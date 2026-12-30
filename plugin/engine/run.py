@@ -11,6 +11,8 @@ from .jira import Jira
 from .project import git, require, save
 from .queue import Markdown, Provider, Ticket, select
 
+IMPLEMENTATION_AGENT = "domestique_implementation"
+
 
 class Run:
     def __init__(self, root, cfg, provider=None, delivery=None):
@@ -201,6 +203,25 @@ class Run:
         require(json.loads(record.read_text())["run"] == self.data["id"],
                 "A newer run has taken over this ticket")
         return task, ws.check_identity(self.root, task)
+
+    def route_implementation(self, risk, worker_available, no_delegate):
+        task, path = self.current()
+        route = {"route": "parent", "key": task["key"], "run": task["run"],
+                 "workspace": str(path), "base": task["base"]}
+        agent_file = self.root / ".codex" / "agents" / (IMPLEMENTATION_AGENT + ".toml")
+        if no_delegate:
+            route["reason"] = "The user opted out of delegation."
+        elif risk != "routine":
+            route["reason"] = "High-risk implementation stays with the parent."
+        elif task["phase"] != "working":
+            route["reason"] = "The current phase requires the parent."
+        elif agent_file.resolve() != agent_file or not agent_file.is_file():
+            route["reason"] = "The project implementation agent is unavailable."
+        elif not worker_available:
+            route["reason"] = "The host could not confirm the configured worker or its worktree access."
+        else:
+            route.update(route="worker", agent=IMPLEMENTATION_AGENT)
+        return route
 
     def wait(self, need):
         """Keep a ticket active across turns without storing the user's question or answer."""

@@ -57,6 +57,8 @@ Use these requests in Codex. In Claude Code, use the corresponding `/domestique:
 
 If a ticket is ambiguous, the agent asks one focused question and keeps the worktree. Answer to continue in place, or ask to skip the ticket.
 
+In Codex, a configured project agent can implement routine tickets while the parent verifies and delivers them. Add `--no-delegate` for a parent-only run. [Implementation routing](docs/workflow-reference.md#implementation-routing-in-codex)
+
 ## What’s in the config?
 
 Setup writes `.workflow/config.json` for you. This example uses a local Markdown backlog and Python tests.
