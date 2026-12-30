@@ -18,16 +18,17 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def command(cwd, *args, timeout=90):
-    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+def command(cwd, *args, timeout=90, env=None):
+    result = subprocess.run(args, cwd=cwd, capture_output=True, timeout=timeout, env=env,
                             check=False, stdin=subprocess.DEVNULL)
     if result.returncode:
-        raise ValueError(f"{args[0]} {args[1]} failed: {result.stderr.strip()[-600:]}")
-    return result.stdout.rstrip("\n")
+        error = result.stderr.decode("utf-8", errors="replace").strip()[-600:]
+        raise ValueError(f"{args[0]} {args[1]} failed: {error}")
+    return result.stdout.decode("utf-8", errors="surrogateescape").rstrip("\n")
 
 
-def git(root, *args):
-    return command(root, "git", *args)
+def git(root, *args, env=None):
+    return command(root, "git", *args, env=env)
 
 
 def optional(root, *args):

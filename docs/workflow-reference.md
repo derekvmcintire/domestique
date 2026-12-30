@@ -42,6 +42,32 @@ Set `provider` to `jira`, leave `backlog` empty, and omit `github_project`. Add 
 - A local pasted task starts from the configured local base and works offline, even in a project with a GitHub queue. Each new start gets its own ID. Domestique stores the text privately in the common Git directory.
 - Use `$review-work RUN` to review a pasted task by run ID. For a draft, the same repository, branch, review and check requirements apply as for tickets. A pasted task gets the PR title “Direct task”.
 
+## Offline walkthroughs
+
+Run `python3 "$DM" report "$RUN"` or pass a ticket key such as `'#42'`. If a finished batch contains several tickets, use `report "$RUN" --ticket '#42'`. For a published run, the report describes its recorded PR revision. For a branch or PR whose refs are already available locally, use `report --base origin/main --head refs/pull/42/head`. Explicit comparisons use the common ancestor. Reports also cover staged, unstaged, and nonignored untracked paths in a recorded local worktree.
+
+The command returns the absolute HTML path. By default it writes a private file under the common Git directory. Use `--output /absolute/path/report.html` for a new file outside the repository. Open it directly in a browser. The report embeds its styles and uses in-page links.
+
+Use `--metadata` to read facts and the `basis` without creating a file. The host or reviewer can supply revision-bound review notes with `--notes /absolute/path/notes.json`. Copy the exact `basis` from metadata, including the fingerprint or its `null` value. Summarize findings in your own words and omit private source text and logs.
+
+```json
+{
+  "schema": 1,
+  "basis": {"base": "<base from metadata>", "head": "<head from metadata>", "fingerprint": null},
+  "purpose": "Explain the outcome.",
+  "approach": "Summarize the change.",
+  "fit": "Explain how it fits the ticket.",
+  "criteria": [{"criterion": "Save a draft", "status": "unverified", "evidence": "Needs a browser check."}],
+  "flows": [{
+    "name": "Save a draft",
+    "steps": [{"kind": "changed", "behavior": "Persist the draft.", "path": "app.py", "line": 24, "symbol": "save"}]
+  }],
+  "risks": ["The storage request may time out."]
+}
+```
+
+Criterion statuses are `met`, `unmet`, `unverified`, and `out of scope`. Step kinds are `new`, `changed`, `structural`, and `supporting`. Optional `risks`, `untested`, `indirect`, `generated`, and `questions` fields are arrays of text. Optional `terms` is an array of objects with `term` and `meaning`. Without notes, the report includes the comparison facts and indicates that review notes are unavailable.
+
 ## Inspect or recover a run
 
 Run the engine from the original checkout. In these examples, `DM` is the absolute path to the clone’s `plugin/domestique.py`, and `RUN` is the run ID reported by the agent.

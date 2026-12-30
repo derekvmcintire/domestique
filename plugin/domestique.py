@@ -9,6 +9,7 @@ from pathlib import Path
 from engine import VERSION
 from engine.project import configure, discover, doctor, git, read_config, require
 from engine.queue import KEY
+from engine.report import report
 from engine.run import Run
 
 
@@ -21,6 +22,15 @@ def parser():
     setup.add_argument("proposal", type=Path)
     setup.add_argument("--replace", action="store_true")
     sub.add_parser("doctor")
+    walkthrough = sub.add_parser("report", allow_abbrev=False)
+    walkthrough.add_argument("subject", nargs="?", help="Ticket key, issue number or run ID")
+    walkthrough.add_argument("--ticket", help="Select a ticket within a batch run")
+    walkthrough.add_argument("--base", help="Local base ref for an explicit comparison")
+    walkthrough.add_argument("--head", help="Local head ref for an explicit comparison")
+    format_options = walkthrough.add_mutually_exclusive_group()
+    format_options.add_argument("--notes", type=Path, help="Revision-bound review notes in JSON")
+    format_options.add_argument("--metadata", action="store_true", help="Preview comparison facts without writes")
+    walkthrough.add_argument("--output", type=Path, help="New HTML file outside the repository")
     start = sub.add_parser("start", allow_abbrev=False)
     start.add_argument("ids", nargs="*")
     start.add_argument("--task-stdin", action="store_true", help="Read one direct task from stdin")
@@ -72,6 +82,8 @@ def execute(args):
         return discover(root)
     if args.action == "configure":
         return configure(root, args.proposal, args.replace)
+    if args.action == "report":
+        return report(root, args)
     cfg = read_config(root)
     runner = Run(root, cfg)
     if args.action == "doctor":

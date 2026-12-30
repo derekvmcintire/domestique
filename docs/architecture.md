@@ -16,6 +16,8 @@ Before delivery, `wait RUN --need criteria|data|decision` keeps the active works
 
 The Git adapter never force-pushes or force-removes a worktree. The GitHub adapter rechecks PR identity and replaces only its marked evidence block. An uncertain publication keeps the worktree and commit available for reconciliation. CI and human acceptance remain separate.
 
+The walkthrough command reads Git metadata for a recorded worktree or committed comparison. The versioned facts and optional revision-bound review notes feed a static HTML renderer. The renderer embeds its styles and uses in-page links. Reports are private local files and omit raw patches, ticket bodies and check logs.
+
 ## Versioning
 
 The package version and configuration schema are independent. Schema 1 is the initial format. Reject unknown versions before starting work. A later schema change must include a migration and a test preserving preferences. Keep runtime dependencies in the standard library. Add new ticket providers by implementing snapshot and a separate, explicitly authorized delivery path.
