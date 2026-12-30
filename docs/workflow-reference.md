@@ -19,23 +19,6 @@
 - A local pasted task starts from the configured local base and works offline, even in a project with a GitHub queue. Each new start gets its own ID. Domestique stores the text privately in the common Git directory.
 - Use `$review-work RUN` to review a pasted task by run ID. For a draft, the same repository, branch, review and check requirements apply as for tickets. A pasted task gets the PR title “Direct task”.
 
-## Inspect or recover a run
-
-Run the engine from the original checkout. In these examples, `DM` is the absolute path to the clone’s `plugin/domestique.py`, and `RUN` is the run ID reported by the agent.
-
-| Command | Use it to |
-|---|---|
-| `python3 "$DM" status "$RUN"` | Find the active ticket, state and worktree after an interruption. |
-| `python3 "$DM" resume-task "$RUN"` | Reopen a pasted task in its previous workspace. |
-| `python3 "$DM" task "$RUN"` | Retrieve the private task text explicitly. |
-| `python3 "$DM" verify "$RUN"` | Run the configured checks against the current worktree. |
-| `python3 "$DM" skip "$RUN" --reason '…'` | Retain blocked work so the run can continue. |
-| `python3 "$DM" next "$RUN"` | Advance to the next eligible ticket in the run. |
-
-- Checks run as the current user and time out after 15 minutes each. Use trusted projects and review the commands. The agent records deferred evidence with `--partial`.
-- The agent requests draft delivery at both start (or resume) and finish. It reviews the diff and supplies sanitized evidence for the PR. Domestique leaves merging to you.
-- If publication was interrupted, check the remote branch and PR before retrying. Run records and worktrees live under `domestique/runs` and `domestique/trees` in the common Git directory. A verified draft can release a newly created, clean worktree. Ignored files prevent cleanup. Preserve local edits before removing a worktree manually.
-
 ## Offline walkthroughs
 
 Run `python3 "$DM" report "$RUN"` or pass a ticket key such as `'#42'`. If a finished batch contains several tickets, use `report "$RUN" --ticket '#42'`. For a published run, the report describes its recorded PR revision. For a branch or PR whose refs are already available locally, use `report --base origin/main --head refs/pull/42/head`. Explicit comparisons use the common ancestor. Reports also cover staged, unstaged, and nonignored untracked paths in a recorded local worktree.
@@ -61,6 +44,23 @@ Use `--metadata` to read facts and the `basis` without creating a file. The host
 ```
 
 Criterion statuses are `met`, `unmet`, `unverified`, and `out of scope`. Step kinds are `new`, `changed`, `structural`, and `supporting`. Optional `risks`, `untested`, `indirect`, `generated`, and `questions` fields are arrays of text. Optional `terms` is an array of objects with `term` and `meaning`. Without notes, the report includes the comparison facts and indicates that review notes are unavailable.
+
+## Inspect or recover a run
+
+Run the engine from the original checkout. In these examples, `DM` is the absolute path to the clone’s `plugin/domestique.py`, and `RUN` is the run ID reported by the agent.
+
+| Command | Use it to |
+|---|---|
+| `python3 "$DM" status "$RUN"` | Find the active ticket, state and worktree after an interruption. |
+| `python3 "$DM" resume-task "$RUN"` | Reopen a pasted task in its previous workspace. |
+| `python3 "$DM" task "$RUN"` | Retrieve the private task text explicitly. |
+| `python3 "$DM" verify "$RUN"` | Run the configured checks against the current worktree. |
+| `python3 "$DM" skip "$RUN" --reason '…'` | Retain blocked work so the run can continue. |
+| `python3 "$DM" next "$RUN"` | Advance to the next eligible ticket in the run. |
+
+- Checks run as the current user and time out after 15 minutes each. Use trusted projects and review the commands. The agent records deferred evidence with `--partial`.
+- The agent requests draft delivery at both start (or resume) and finish. It reviews the diff and supplies sanitized evidence for the PR. Domestique leaves merging to you.
+- If publication was interrupted, check the remote branch and PR before retrying. Run records and worktrees live under `domestique/runs` and `domestique/trees` in the common Git directory. A verified draft can release a newly created, clean worktree. Ignored files prevent cleanup. Preserve local edits before removing a worktree manually.
 
 ## Plugin maintenance
 

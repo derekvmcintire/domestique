@@ -1,10 +1,10 @@
 import json
+import re
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
-from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 
@@ -306,123 +306,6 @@ class Repo(unittest.TestCase):
         self.assertIn("Reviewed", body)
         self.assertNotRegex(body, r"Private text|#42|Closes|Refs")
 
-    def test_walkthrough_records_local_changes_without_touching_source(self):
-        for name in ("rename me", "deleted", "mixed"):
-            (self.root / name).write_text(f"private source text for {name}\n")
-        git(self.root, "add", "rename me", "deleted", "mixed")
-        git(self.root, "commit", "-m", "Synthetic report base")
-        first = self.run.begin(opts())
-        path = Path(first["workspace"]["path"])
-        git(path, "mv", "rename me", "renamed <file>")
-        (path / "deleted").unlink()
-        (path / "mixed").write_text("staged content")
-        git(path, "add", "mixed")
-        (path / "mixed").write_text("unstaged content")
-        (path / "notes\npart.txt").write_text("untracked content")
-        (path / "ignored").write_text("ignored content")
-        before = git(path, "status", "--porcelain=v1", "-z")
-        store = self.run.store / "reports"
-        facts = json.loads(self.cli("report", first["run"], "--metadata").stdout)
-        self.assertFalse(store.exists())
-        self.assertEqual(facts["file_count"], 4)
-        self.assertEqual(facts["commit_count"], 0)
-        self.assertRegex(facts["basis"]["fingerprint"], r"^[a-f0-9]{64}$")
-        self.assertEqual({(row["source"], row["status"]) for row in facts["changes"]},
-                         {("Staged", "R100"), ("Staged", "M"), ("Unstaged", "D"),
-                          ("Unstaged", "M"), ("Untracked", "?")})
-        created = json.loads(self.cli("report", "XX-01").stdout)
-        html_path = Path(created["path"])
-        self.assertTrue(html_path.is_relative_to(store))
-        self.assertEqual(stat.S_IMODE(html_path.stat().st_mode), 0o600)
-        content = html_path.read_text()
-        self.assertIn("renamed &lt;file&gt;", content)
-        self.assertIn("Review notes are unavailable", content)
-        self.assertNotRegex(content, "private source text|untracked content|ignored content")
-        self.assertEqual(git(path, "status", "--porcelain=v1", "-z"), before)
-
-    def test_walkthrough_notes_are_linked_escaped_and_bound_to_the_comparison(self):
-        first = self.run.begin(opts())
-        path = Path(first["workspace"]["path"])
-        (path / "page.py").write_text("private source")
-        facts = json.loads(self.cli("report", first["run"], "--metadata").stdout)
-        notes = self.root.parent / "notes.json"
-        notes.write_text(json.dumps({
-            "schema": 1, "basis": facts["basis"], "purpose": "<script>fixture</script>",
-            "approach": "Synthetic review", "fit": "Matches the ticket",
-            "criteria": [{"criterion": status, "status": status, "evidence": "Evidence"}
-                         for status in ("met", "unmet", "unverified", "out of scope")],
-            "flows": [{"name": "Save a draft", "steps": [
-                {"kind": "changed", "path": "page.py", "line": 1,
-                 "symbol": "save", "behavior": "Synthetic behavior"},
-                {"kind": "supporting", "path": "support.py", "line": 2,
-                 "symbol": "load", "behavior": "Synthetic supporting code"}
-            ]}],
-            "risks": ["<img src='https://example.org/fixture'>"],
-            "questions": ["javascript:fixture"],
-            "terms": [{"term": "Draft", "meaning": "An unpublished change"}]
-        }))
-        output = self.root.parent / "review.html"
-        command = ("report", first["run"], "--notes", str(notes), "--output", str(output))
-        result = self.cli(*command)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        content = output.read_text()
-        self.assertIn("&lt;script&gt;fixture&lt;/script&gt;", content)
-        self.assertIn('href="#change-0"', content)
-        self.assertLess(content.index("page.py:1"), content.index("support.py:2"))
-        self.assertNotIn("private source", content)
-        self.assertNotIn("Untested behavior", content)
-
-        class Navigation(HTMLParser):
-            def __init__(self):
-                super().__init__()
-                self.ids = set()
-                self.targets = set()
-                self.tags = set()
-
-            def handle_starttag(self, tag, attrs):
-                self.tags.add(tag)
-                attrs = dict(attrs)
-                if "id" in attrs:
-                    self.ids.add(attrs["id"])
-                if "href" in attrs:
-                    self.targets.add(attrs["href"])
-
-        nav = Navigation()
-        nav.feed(content)
-        self.assertTrue(nav.targets)
-        self.assertFalse(nav.tags & {"script", "img", "iframe"})
-        self.assertTrue(all(target.startswith("#") and target[1:] in nav.ids for target in nav.targets))
-        self.assertEqual(self.cli(*command).returncode, 2)
-        self.assertEqual(output.read_text(), content)
-        (path / "page.py").write_text("changed")
-        stale = self.cli(*command)
-        self.assertEqual(stale.returncode, 2)
-        self.assertIn(b"notes do not match", stale.stderr)
-        inside = path / "report.html"
-        result = self.cli("report", first["run"], "--output", str(inside))
-        self.assertIn(b"outside the repository", result.stderr)
-        self.assertFalse(inside.exists())
-
-    def test_walkthrough_compares_locally_available_refs(self):
-        clean = json.loads(self.cli("report", "--base", "main", "--head", "HEAD", "--metadata").stdout)
-        self.assertEqual(clean["file_count"], 0)
-        self.assertIsNone(clean["basis"]["fingerprint"])
-        self.assertFalse(self.run.store.exists())
-        base = git(self.root, "rev-parse", "main")
-        git(self.root, "switch", "-c", "feature")
-        (self.root / "change").write_text("synthetic commit")
-        git(self.root, "add", "change")
-        git(self.root, "commit", "-m", "Synthetic change")
-        head = git(self.root, "rev-parse", "HEAD")
-        git(self.root, "update-ref", "refs/pull/42/head", head)
-        result = self.cli("report", "--base", "main", "--head", "refs/pull/42/head", "--metadata")
-        facts = json.loads(result.stdout)
-        self.assertEqual(facts["basis"], {"base": base, "head": head, "fingerprint": None})
-        self.assertEqual(facts["commit_count"], 1)
-        self.assertEqual(facts["changes"], [{"path": "change", "previous": "", "status": "A",
-                                            "source": "Committed"}])
-        self.assertEqual(git(self.root, "status", "--short"), "")
-
     def test_local_batch(self):
         (self.root / "mine").write_text("untouched")
         first = self.run.begin(opts("--until-blocked"))
@@ -531,3 +414,105 @@ class Repo(unittest.TestCase):
 
     def test_preserve_ignored(self):
         self.publish(True)
+
+    def test_walkthrough_records_local_changes_without_touching_source(self):
+        for name in ("rename me", "deleted", "mixed"):
+            (self.root / name).write_text(f"private source text for {name}\n")
+        git(self.root, "add", "rename me", "deleted", "mixed")
+        git(self.root, "commit", "-m", "Synthetic report base")
+        first = self.run.begin(opts())
+        path = Path(first["workspace"]["path"])
+        git(path, "mv", "rename me", "renamed <file>")
+        (path / "deleted").unlink()
+        (path / "mixed").write_text("staged content")
+        git(path, "add", "mixed")
+        (path / "mixed").write_text("unstaged content")
+        (path / "notes\npart.txt").write_text("untracked content")
+        (path / "ignored").write_text("ignored content")
+        before = git(path, "status", "--porcelain=v1", "-z")
+        store = self.run.store / "reports"
+        facts = json.loads(self.cli("report", first["run"], "--metadata").stdout)
+        self.assertFalse(store.exists())
+        self.assertEqual(facts["file_count"], 4)
+        self.assertEqual(facts["commit_count"], 0)
+        self.assertRegex(facts["basis"]["fingerprint"], r"^[a-f0-9]{64}$")
+        self.assertEqual({(row["source"], row["status"]) for row in facts["changes"]},
+                         {("Staged", "R100"), ("Staged", "M"), ("Unstaged", "D"),
+                          ("Unstaged", "M"), ("Untracked", "?")})
+        created = json.loads(self.cli("report", "XX-01").stdout)
+        html_path = Path(created["path"])
+        self.assertTrue(html_path.is_relative_to(store))
+        self.assertEqual(stat.S_IMODE(html_path.stat().st_mode), 0o600)
+        content = html_path.read_text()
+        self.assertIn("renamed &lt;file&gt;", content)
+        self.assertIn("Review notes are unavailable", content)
+        self.assertNotRegex(content, "private source text|untracked content|ignored content")
+        self.assertEqual(git(path, "status", "--porcelain=v1", "-z"), before)
+
+    def test_walkthrough_notes_are_linked_escaped_and_bound_to_the_comparison(self):
+        first = self.run.begin(opts())
+        path = Path(first["workspace"]["path"])
+        (path / "page.py").write_text("private source")
+        facts = json.loads(self.cli("report", first["run"], "--metadata").stdout)
+        notes = self.root.parent / "notes.json"
+        notes.write_text(json.dumps({
+            "schema": 1, "basis": facts["basis"], "purpose": "<script>fixture</script>",
+            "approach": "Synthetic review", "fit": "Matches the ticket",
+            "criteria": [{"criterion": status, "status": status, "evidence": "Evidence"}
+                         for status in ("met", "unmet", "unverified", "out of scope")],
+            "flows": [{"name": "Save a draft", "steps": [
+                {"kind": "changed", "path": "page.py", "line": 1,
+                 "symbol": "save", "behavior": "Synthetic behavior"},
+                {"kind": "supporting", "path": "support.py", "line": 2,
+                 "symbol": "load", "behavior": "Synthetic supporting code"}
+            ]}],
+            "risks": ["<img src='https://example.org/fixture'>"],
+            "questions": ["javascript:fixture"],
+            "terms": [{"term": "Draft", "meaning": "An unpublished change"}]
+        }))
+        output = self.root.parent / "review.html"
+        command = ("report", first["run"], "--notes", str(notes), "--output", str(output))
+        result = self.cli(*command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        content = output.read_text()
+        self.assertIn("&lt;script&gt;fixture&lt;/script&gt;", content)
+        self.assertIn('href="#change-0"', content)
+        self.assertLess(content.index("page.py:1"), content.index("support.py:2"))
+        self.assertNotIn("private source", content)
+        self.assertNotIn("Untested behavior", content)
+
+        targets = re.findall(r' href="([^"]+)"', content)
+        anchors = set(re.findall(r' id="([^"]+)"', content))
+        self.assertTrue(targets)
+        self.assertNotRegex(content, r"(?i)<(?:script|img|iframe)\b")
+        self.assertTrue(all(target.startswith("#") and target[1:] in anchors for target in targets))
+        self.assertEqual(self.cli(*command).returncode, 2)
+        self.assertEqual(output.read_text(), content)
+        (path / "page.py").write_text("changed")
+        stale = self.cli(*command)
+        self.assertEqual(stale.returncode, 2)
+        self.assertIn(b"notes do not match", stale.stderr)
+        inside = path / "report.html"
+        result = self.cli("report", first["run"], "--output", str(inside))
+        self.assertIn(b"outside the repository", result.stderr)
+        self.assertFalse(inside.exists())
+
+    def test_walkthrough_compares_locally_available_refs(self):
+        clean = json.loads(self.cli("report", "--base", "main", "--head", "HEAD", "--metadata").stdout)
+        self.assertEqual(clean["file_count"], 0)
+        self.assertIsNone(clean["basis"]["fingerprint"])
+        self.assertFalse(self.run.store.exists())
+        base = git(self.root, "rev-parse", "main")
+        git(self.root, "switch", "-c", "feature")
+        (self.root / "change").write_text("synthetic commit")
+        git(self.root, "add", "change")
+        git(self.root, "commit", "-m", "Synthetic change")
+        head = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "update-ref", "refs/pull/42/head", head)
+        result = self.cli("report", "--base", "main", "--head", "refs/pull/42/head", "--metadata")
+        facts = json.loads(result.stdout)
+        self.assertEqual(facts["basis"], {"base": base, "head": head, "fingerprint": None})
+        self.assertEqual(facts["commit_count"], 1)
+        self.assertEqual(facts["changes"], [{"path": "change", "previous": "", "status": "A",
+                                            "source": "Committed"}])
+        self.assertEqual(git(self.root, "status", "--short"), "")
