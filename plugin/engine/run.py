@@ -4,13 +4,15 @@ import subprocess
 import uuid
 from dataclasses import asdict
 
-from . import batch
+from . import batch, supporting
 from . import workspace as ws
 from .github import GitHub
 from .jira import Jira
 from .project import git, require, save
 from .queue import Markdown, Provider, Ticket, select
 from .scorecard import Scorecard
+
+IMPLEMENTATION_AGENT = "domestique_implementation"
 
 
 class Run:
@@ -95,6 +97,9 @@ class Run:
         if plan:
             return overview
         require(not active_changed or accept_active, "Review and accept the changed active item first")
+        if active_changed:
+            task, _ = self.current()
+            supporting.discard(self.store, task)
         if not updating:
             git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
         save(batch_source.path, reviewed)
@@ -184,6 +189,8 @@ class Run:
             require(prior and git(self.root, "merge-base", prior["base"], base) == prior["base"],
                     "Local task base is not in the remote base. Reconcile before publishing")
         task = ws.prepare(self.root, self.cfg, ticket, opts["resume"], prior, remote_base=remote_base)
+        if opts["resume"] and prior and prior.get("run"):
+            supporting.discard(self.store, prior)
         if task_text is not None:
             instructions = {"instructions": task_text}
             if reference is not None:
@@ -201,6 +208,21 @@ class Run:
         return {"run": data["id"], "ticket": asdict(ticket), "workspace": task,
                 "draft": opts["draft"], "documents": self.cfg["documents"]}
 
+    def context(self, *, temporary=False, discard=False):
+        task, _ = self.current()
+        if temporary:
+            require(task["phase"] in ("working", "waiting", "verified"),
+                    "Reconcile delivery before reading supporting material")
+            return {"path": str(supporting.temporary(self.store, task))}
+        if discard:
+            supporting.discard(self.store, task)
+            return {"discarded": True}
+        workspace = {key: task[key] for key in ("key", "number", "branch", "path", "base", "start", "phase")}
+        if "need" in task:
+            workspace["need"] = task["need"]
+        return {"run": self.data["id"], "workspace": workspace, "documents": self.cfg["documents"],
+                "draft": self.data["options"]["draft"]}
+
     def current(self):
         task = self.data["active"]
         require(task, "No active ticket")
@@ -208,6 +230,25 @@ class Run:
         require(json.loads(record.read_text())["run"] == self.data["id"],
                 "A newer run has taken over this ticket")
         return task, ws.check_identity(self.root, task)
+
+    def route_implementation(self, risk, worker_available, no_delegate):
+        task, path = self.current()
+        route = {"route": "parent", "key": task["key"], "run": task["run"],
+                 "workspace": str(path), "base": task["base"]}
+        agent_file = self.root / ".codex" / "agents" / (IMPLEMENTATION_AGENT + ".toml")
+        if no_delegate:
+            route["reason"] = "The user opted out of delegation."
+        elif risk != "routine":
+            route["reason"] = "High-risk implementation stays with the parent."
+        elif task["phase"] != "working":
+            route["reason"] = "The current phase requires the parent."
+        elif agent_file.resolve() != agent_file or not agent_file.is_file():
+            route["reason"] = "The project implementation agent is unavailable."
+        elif not worker_available:
+            route["reason"] = "The host could not confirm the configured worker or its worktree access."
+        else:
+            route.update(route="worker", agent=IMPLEMENTATION_AGENT)
+        return route
 
     def wait(self, need):
         """Keep a ticket active across turns without storing the user's question or answer."""
@@ -247,6 +288,7 @@ class Run:
     def conclude(self, reason=""):
         task, _ = self.current()
         if reason:
+            supporting.discard(self.store, task)
             task.update(phase="skipped", reason=reason)
         self.save()
         self.data["outcomes"].append(task)
@@ -264,6 +306,7 @@ class Run:
         if self.data.get("batch"):
             revision = self.selected_batch().revision(task["key"])
             require(task.get("batch_revision") == revision, "Verify the current selected item first")
+        supporting.discard(self.store, task)
         task.update(evidence=evidence, partial=partial)
         if not draft:
             task["phase"] = "local"

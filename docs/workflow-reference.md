@@ -1,5 +1,11 @@
 # Workflow reference
 
+## Propose a queue from a reviewed brief
+
+Invoke `$work-breakdown` in Codex or `/domestique:work-breakdown` in Claude Code. Supply the reviewed brief and any backlog or ticket references. The skill maps requirements to existing work, new ticket drafts or deferrals. It identifies the first eligible item, independent work and prerequisite unlocks.
+
+Review the proposed Markdown backlog rows, GitHub issue drafts or self-contained task text before filing or starting work. For a dependent GitHub draft, file its prerequisites first and substitute their assigned issue numbers in `Depends on: #NUMBER` before filing it. Use approved, destination-appropriate requirement references when moving from a private brief to a broader tracker. [Worked breakdown](../plugin/skills/work-breakdown/references/examples.md)
+
 ## Queue rules
 
 - **Markdown.** Give each row a unique key, prerequisites and an outcome. Use full dependency keys or comma-separated numbers with the same prefix. References and status are optional. Mark accepted work `done` in the original checkout to unblock its dependents. See the [backlog template](../plugin/templates/backlog.md).
@@ -70,6 +76,38 @@ Use `--metadata` to read facts and the `basis` without creating a file. The host
 
 Criterion statuses are `met`, `unmet`, `unverified`, and `out of scope`. Step kinds are `new`, `changed`, `structural`, and `supporting`. Optional `risks`, `untested`, `indirect`, `generated`, and `questions` fields are arrays of text. Optional `terms` is an array of objects with `term` and `meaning`. Without notes, the report includes the comparison facts and indicates that review notes are unavailable.
 
+### Review recommendations
+
+Use `$review-work RUN --report --review` for a fresh read-only review. Add `--save-review FILE` to keep the notes in a new private file outside the checkout. Use `$review-work RUN --report --review-file FILE` to reuse saved notes, or supply the file directly to `report --notes FILE`. Both paths require an exact match on the base, head and local fingerprint. Generate a fresh review after any of those values changes.
+
+Add the optional `review` object to the notes document to include a recommendation. The recommendation uses the same `criteria` entries as the walkthrough.
+
+```json
+{
+  "findings": {
+    "coverage_gaps": [{
+      "severity": "medium",
+      "path": "app.py",
+      "symbol": "save",
+      "trigger": "Reload a saved draft.",
+      "impact": "Draft restoration still needs evidence.",
+      "verification": "Save a draft, reload and confirm the text is restored."
+    }]
+  },
+  "checks": [{"name": "Unit tests", "status": "passed", "evidence": "Draft serialization cases passed."}],
+  "manual_checks": [{
+    "name": "Draft restoration",
+    "status": "pending",
+    "evidence": "Reload a saved draft. Confirm its text persists before merging."
+  }],
+  "feedback": ["Check restoration as well as serialization when reviewing drafts."]
+}
+```
+
+Finding groups are `defects`, `suggestions`, `coverage_gaps` and `unknowns`. Each finding takes a severity of `blocker`, `high`, `medium`, `low` or `info` and can specify a positive `line` alongside or in place of `symbol`. Checks use `passed`, `failed` or `unavailable`. Manual checks also accept `pending`. Use empty lists when no checks apply and omit `feedback` when no reviewer feedback was requested.
+
+The report recommends **Fix first** for blocker or high-severity confirmed defects, unmet criteria or checks that show a product failure. Otherwise it recommends **Verify further** for missing acceptance evidence, coverage gaps, unknowns or outstanding checks. **Ship** requires evidence that every in-scope criterion was met. A report without structured review evidence shows that a recommendation is unavailable.
+
 ## Inspect or recover a run
 
 Run the engine from the original checkout. In these examples, `DM` is the absolute path to the clone’s `plugin/domestique.py`, and `RUN` is the run ID reported by the agent.
@@ -77,6 +115,7 @@ Run the engine from the original checkout. In these examples, `DM` is the absolu
 | Command | Use it to |
 |---|---|
 | `python3 "$DM" status "$RUN"` | Find the active ticket, state and worktree after an interruption. |
+| `python3 "$DM" context "$RUN"` | Get the active workspace and configured guidance paths without loading earlier outcomes. |
 | `python3 "$DM" resume-task "$RUN"` | Reopen a pasted task in its previous workspace. |
 | `python3 "$DM" task "$RUN"` | Retrieve the private task text explicitly. |
 | `python3 "$DM" verify "$RUN"` | Run the configured checks against the current worktree. |
@@ -87,12 +126,25 @@ Run the engine from the original checkout. In these examples, `DM` is the absolu
 - The agent requests draft delivery at both start (or resume) and finish. It reviews the diff and supplies sanitized evidence for the PR. Domestique leaves merging to you.
 - If publication was interrupted, check the remote branch and PR before retrying. Run records and worktrees live under `domestique/runs` and `domestique/trees` in the common Git directory. A verified draft can release a newly created, clean worktree. Ignored files prevent cleanup. Preserve local edits before removing a worktree manually.
 
-## Implementation handoff examples
+## Workflow doctor advisories
 
-These sample tickets illustrate the risk classification in the start-work skill. The run IDs, base revisions, files, and tests are synthetic. The same agent handles either class today.
+Run `$workflow-doctor` in Codex or `/domestique:workflow-doctor` in Claude Code for a read-only review. It checks configuration, tools and queue health, then reports any concrete implementation choices left open by available project guidance. An advisory identifies the affected component, the evidence and consequence, and a focused question for setup. A documentation advisory leaves queue eligibility in place. Unavailable sources are called out separately from missing guidance, and independent work can proceed. [Worked doctor exercises](../plugin/skills/workflow-doctor/references/guidance-examples.md)
+
+## Implementation routing in Codex
+
+Install the [project agent definition](../.codex/agents/domestique_implementation.toml) at `.codex/agents/domestique_implementation.toml` in the original project checkout and open a Codex session that loads that project's agents. Configure `model` and `model_reasoning_effort` in that file. The supplied definition selects GPT-6.2 Sol with medium reasoning effort. Codex custom roles inherit the parent session's permissions. [Codex subagent configuration](https://learn.chatgpt.com/docs/agent-configuration/subagents)
+
+Run `$start-work --until-blocked --draft` to use the configured agent for eligible routine implementation and publish drafts after parent verification. The same routing applies to local work and individual tickets, such as `$start-work '#42' --draft`. Add `--no-delegate` to keep the whole invocation on the parent. Plan requests stop after preview.
+
+The parent resolves scope, checks ownership, and confirms that the host can start the project role with the configured model and effort in the recorded worktree. The worker edits that worktree and runs focused checks. The parent waits for the worker, verifies the result and handles delivery. High-risk work and unresolved decisions stay on the parent. Clients without the project role, configured model or worktree access continue on the parent and report the reason. This includes sandboxes that deny the worker writes under the common Git directory where Domestique keeps its worktrees.
+
+### Implementation handoff examples
+
+The run IDs, base revisions, files, and tests in these examples are synthetic.
 
 ### Routine · Clarify a skipped-ticket label
 
+- **Route.** Delegate after confirming the configured project agent is available and the worktree belongs to this run.
 - **Work item.** DEMO-1, run `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, worktree `.git/domestique/trees/demo-1`, base `1111111111111111111111111111111111111111`. The copy change uses an established label mapping and has a focused assertion.
 - **Acceptance.** The skipped row displays “Skipped” and keeps its existing reason. Completed rows and rows with a missing reason render as before.
 - **Scope.** Own `ui/queue_labels.py` and `tests/test_queue_labels.py`. Follow the repository test instructions and the existing completed-row label mapping. Change the displayed string only. Queue state, sorting and transitions are outside this ticket.
@@ -100,10 +152,17 @@ These sample tickets illustrate the risk classification in the start-work skill.
 
 ### High risk · Restore a session after reconnect
 
+- **Route.** Keep implementation on the parent.
 - **Work item.** DEMO-2, run `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, worktree `.git/domestique/trees/demo-2`, base `2222222222222222222222222222222222222222`. A change crosses persisted session state and trainer control. An incorrect restore can apply a stale target. This is a candidate for a stronger model.
 - **Acceptance.** Current sessions restore their saved progress once after reconnect. An expired session or a repeated reconnect leaves trainer output idle until the normal confirmation step.
 - **Scope.** Own `session/recovery.py`, `trainer/controller.py`, and `tests/test_recovery.py`. Follow the existing explicit-start gate and fake-trainer test precedent. Retain the storage schema and command protocol. Firmware changes and live hardware testing are outside scope.
 - **Verification and escalation.** Run `python3 -m unittest discover -s tests -p test_recovery.py -q` with the fake trainer and run the configured suite. Ask one focused question if the persisted session validity rules or the safe reconnect behavior remain unresolved.
+
+## Ticket guidance and retention
+
+Start-work reads project-wide instructions and selects guidance for the affected component or activity from the setup inventory. It uses separately approved repository rules directly and resolves private supporting details through the current user's access, including after interruption. A later item receives its own guidance and clarifications. Use setup to review any proposed reusable rule before adding it to the repository.
+
+Read supporting material in place where possible. When a tool requires a copy, `context RUN --temporary` creates a private one-use directory under `domestique/supporting` in the common Git directory. Use `context RUN --discard` after the read or when resuming an interrupted read. Domestique removes those copies before delivery, on skip, when an active batch definition changes, and when a new run takes over that workspace through resume or revision. The engine keeps source tasks and selected lists under `domestique/tasks` and `domestique/batches`, run and acceptance records under `domestique/runs`, and worktrees under `domestique/trees` subject to the normal cleanup rules. Host history and source-system copies follow those systems' retention settings. [Ticket context steps](../plugin/skills/start-work/references/ticket-context.md)
 
 ## Plugin maintenance
 

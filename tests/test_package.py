@@ -16,7 +16,8 @@ class Packaging(unittest.TestCase):
                 self.assertEqual(entry["name"], meta["name"])
                 self.assertIn('VERSION = "' + meta["version"] + '"',
                               (base / "engine/__init__.py").read_text())
-            for name in ("start-work", "setup-workflow", "workflow-doctor", "review-work", "project-brief"):
+            for name in ("start-work", "setup-workflow", "workflow-doctor", "review-work", "project-brief",
+                         "work-breakdown"):
                 skill = base / "skills" / name / "SKILL.md"
                 self.assertIn(f"name: {name}\n", skill.read_text())
                 self.assertTrue((skill.parent / "../../domestique.py").is_file())
@@ -25,11 +26,22 @@ class Packaging(unittest.TestCase):
             for resource in ("../../templates/requirements.md", "references/examples.md"):
                 self.assertIn(f"]({resource})", brief.read_text())
                 self.assertTrue((brief.parent / resource).is_file())
+            breakdown = base / "skills/work-breakdown/SKILL.md"
+            for resource in ("../../templates/issue.md", "../../templates/backlog.md", "references/examples.md"):
+                self.assertIn(f"]({resource})", breakdown.read_text())
+                self.assertTrue((breakdown.parent / resource).is_file())
+            self.assertIn("](../work-breakdown/SKILL.md)", brief.read_text())
 
+            doctor = base / "skills/workflow-doctor/SKILL.md"
+            for resource in ("../setup-workflow/references/project-guidance.md", "references/guidance-examples.md"):
+                self.assertIn(f"]({resource})", doctor.read_text())
+                self.assertTrue((doctor.parent / resource).is_file())
     def test_start_work_references_ship_with_the_skill(self):
         skill = Path(__file__).resolve().parents[1] / "plugin/skills/start-work"
         entry = (skill / "SKILL.md").read_text()
-        for reference in ("pasted-tasks.md", "clarification.md", "ticket-loop.md"):
+        for reference in ("pasted-tasks.md", "clarification.md", "implementation-routing.md", "ticket-loop.md"):
             resource = "references/" + reference
             self.assertIn(f"]({resource})", entry)
             self.assertTrue((skill / resource).is_file())
+        self.assertIn("](references/ticket-context.md)", entry)
+        self.assertTrue((skill / "references/ticket-context.md").is_file())

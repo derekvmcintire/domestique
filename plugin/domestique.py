@@ -22,6 +22,11 @@ def parser():
     setup.add_argument("proposal", type=Path)
     setup.add_argument("--replace", action="store_true")
     sub.add_parser("doctor")
+    context = sub.add_parser("context", allow_abbrev=False)
+    context.add_argument("run")
+    material = context.add_mutually_exclusive_group()
+    material.add_argument("--temporary", action="store_true", help="Allocate a private read directory")
+    material.add_argument("--discard", action="store_true", help="Remove temporary supporting copies")
     walkthrough = sub.add_parser("report", allow_abbrev=False)
     walkthrough.add_argument("subject", nargs="?", help="Ticket key, issue number or run ID")
     walkthrough.add_argument("--ticket", help="Select a ticket within a batch run")
@@ -50,7 +55,8 @@ def parser():
     batch.add_argument("--plan", action="store_true", help="Preview a list from stdin without writes")
     batch.add_argument("--resume", metavar="RUN", help="Review or reconcile a new list for an existing batch")
     batch.add_argument("--accept-active-changes", action="store_true")
-    for name in ("next", "status", "task", "batch-item", "resume-task", "verify", "wait", "skip", "finish"):
+    for name in ("next", "status", "task", "batch-item", "resume-task", "verify", "wait", "skip", "finish",
+                 "route-implementation"):
         s = sub.add_parser(name, allow_abbrev=False)
         s.add_argument("run")
         if name == "batch-item":
@@ -66,6 +72,11 @@ def parser():
                            type=Path)
             s.add_argument("--draft", action="store_true")
             s.add_argument("--partial", action="store_true")
+        if name == "route-implementation":
+            s.add_argument("--risk", required=True, choices=("routine", "high"))
+            s.add_argument("--worker-available", action="store_true",
+                           help="The host confirmed the configured Codex worker is usable")
+            s.add_argument("--no-delegate", action="store_true")
     return p
 
 
@@ -140,8 +151,12 @@ def execute(args):
                                     accept_active=args.accept_active_changes)
     require(re.fullmatch("[0-9a-f]{32}", args.run), "Invalid run ID")
     runner.load(args.run)
+    if args.action == "context":
+        return runner.context(temporary=args.temporary, discard=args.discard)
     if args.action == "status":
         return runner.data
+    if args.action == "route-implementation":
+        return runner.route_implementation(args.risk, args.worker_available, args.no_delegate)
     if args.action == "batch-item":
         return runner.batch_item(args.id)
     if args.action == "task":

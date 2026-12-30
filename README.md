@@ -43,6 +43,7 @@ Use these requests in Codex. In Claude Code, use the corresponding `/domestique:
 | Request | What happens |
 |---|---|
 | `$project-brief` | Turn a project idea or feature notes into a Markdown brief. Use `/domestique:project-brief` in Claude Code. |
+| `$work-breakdown` | Turn a reviewed brief and any existing backlog into a proposed ticket queue. Use `/domestique:work-breakdown` in Claude Code. |
 | `$start-work --plan --until-blocked` | Preview the queue and see why tickets are excluded before creating any worktrees. |
 | `$start-work` | Implement the next eligible ticket locally. |
 | `$start-work --task` | Paste a task on the following lines or in your next message. Works with or without a backlog. |
@@ -53,9 +54,11 @@ Use these requests in Codex. In Claude Code, use the corresponding `/domestique:
 | `$start-work APP-01 --resume --draft` | Reopen earlier local work, verify it and publish a draft. |
 | `$start-work #86 --revise --draft` | Revise an existing Domestique draft. |
 | `$review-work #86` | Get review findings in chat without posting or editing. |
-| `$review-work #86 --report` | Write a self-contained local HTML walkthrough of the changes and findings. |
+| `$review-work #86 --report` | Write a self-contained local HTML walkthrough. Add `--review` for a read-only review and recommendation. |
 
 If a ticket is ambiguous, the agent asks one focused question and keeps the worktree. Answer to continue in place, or ask to skip the ticket.
+
+In Codex, a configured project agent can implement routine tickets while the parent verifies and delivers them. Add `--no-delegate` for a parent-only run. [Implementation routing](docs/workflow-reference.md#implementation-routing-in-codex)
 
 ## What’s in the config?
 
@@ -88,6 +91,6 @@ Setup writes `.workflow/config.json` for you. This example uses a local Markdown
 | `allow_drafts` | Permits an explicit `--draft` request. Local work remains the default. |
 | `schema` | Config format version. Use `1`. |
 
-For setup problems, run `$workflow-doctor` or `/domestique:workflow-doctor`. For details, see the [queue rules and run recovery guide](docs/workflow-reference.md), [Markdown backlog template](plugin/templates/backlog.md) or [architecture and release checks](docs/architecture.md).
+Run `$workflow-doctor` or `/domestique:workflow-doctor` for setup problems, queue health and actionable guidance gaps. For details, see the [queue rules and run recovery guide](docs/workflow-reference.md), [Markdown backlog template](plugin/templates/backlog.md) or [architecture and release checks](docs/architecture.md).
 
 Queue and selected batch runs return an [automatic scorecard](docs/workflow-reference.md#batch-scorecard) covering delivery, verification, clarification waits and observed draft adoption.

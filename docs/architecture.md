@@ -1,6 +1,6 @@
 # Architecture and acceptance rules
 
-The host agent conducts the interview, reads requirements, implements changes and assesses acceptance. Both marketplaces ship the same skills. No nested model invocation, paid API key, background daemon or external database is required.
+The host agent conducts the interview, reads requirements and assesses acceptance. Both marketplaces ship the same skills. A parent in Codex can delegate routine implementation to a configured project agent. The parent keeps run ownership and delivery. The CLI records workflow state without invoking a model. No paid API key, background daemon or external database is required.
 
 The CLI validates explicit arguments. The project module discovers configuration and checks origin identity. Markdown, GitHub and Jira Cloud providers normalize work into Ticket records. Selection is deterministic for a given queue, requested scope, branch list and attempted set. A skipped ticket stays isolated, and fresh snapshots determine subsequent eligibility. An open PR cannot satisfy a prerequisite.
 

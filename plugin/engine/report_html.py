@@ -1,6 +1,8 @@
 """Render the versioned walkthrough model as a self-contained HTML document."""
 from html import escape
 
+from .report_review import FINDING_GROUPS, recommendation
+
 STYLE = """
 :root { color-scheme: light dark; --ink: #202832; --muted: #4d5d6c; --paper: #f7f8fa;
         --card: #fff; --rule: #cbd4dc; --link: #075b82; --focus: #9a3700; }
@@ -46,12 +48,61 @@ def prose(text):
     return f'<p class="prose">{h(text)}</p>'
 
 
-def findings(notes):
+def list_html(items):
+    return "<ul>" + "".join(f"<li>{h(item)}</li>" for item in items) + "</ul>"
+
+
+def file_reference(item, file_anchors):
+    path = item["path"]
+    location = f'{path}:{item["line"]}' if "line" in item else path
+    reference = f'<code>{h(location)}</code>'
+    if path in file_anchors:
+        reference = f'<a href="#{file_anchors[path]}">{reference}</a>'
+    if "symbol" in item:
+        reference += f' <code>{h(item["symbol"])}</code>'
+    return reference
+
+
+def context_sections(notes):
     values = (("risks", "Risks"), ("untested", "Untested behavior"),
               ("indirect", "Indirect connections"), ("generated", "Generated code"),
               ("questions", "Open questions"))
-    return [(key, title, "<ul>" + "".join(f"<li>{h(item)}</li>" for item in notes[key]) + "</ul>")
-            for key, title in values if notes.get(key)]
+    return [(key, title, list_html(notes[key])) for key, title in values if notes.get(key)]
+
+
+def findings_html(items, file_anchors):
+    rows = []
+    for item in items:
+        fields = (("Trigger", "trigger"), ("Impact", "impact"), ("Verification", "verification"))
+        details = "".join(f'<dt>{label}</dt><dd>{prose(item[key])}</dd>' for label, key in fields)
+        rows.append(f'<li><span class="pill">{h(item["severity"])}</span> '
+                    f'{file_reference(item, file_anchors)}<dl>{details}</dl></li>')
+    return "<ul>" + "".join(rows) + "</ul>"
+
+
+def evidence_sections(notes, file_anchors):
+    verdict, reasons = recommendation(notes)
+    sections = [("recommendation", "Review recommendation",
+                 f'<p><strong>{h(verdict)}</strong></p>{list_html(reasons)}')]
+    if notes is None or "review" not in notes:
+        return sections
+
+    review = notes["review"]
+    for key, label in FINDING_GROUPS.items():
+        items = review["findings"].get(key, [])
+        if items:
+            sections.append((key, label, findings_html(items, file_anchors)))
+    for key, label in (("checks", "Automated checks"), ("manual_checks", "Manual checks")):
+        checks = review[key]
+        if checks:
+            rows = (f'<li><span class="pill">{h(item["status"])}</span> <strong>{h(item["name"])}</strong>'
+                    f'{prose(item["evidence"])}</li>' for item in checks)
+            sections.append((key, label, "<ul>" + "".join(rows) + "</ul>"))
+        elif key == "manual_checks":
+            sections.append((key, label, "<p>None recorded.</p>"))
+    if review.get("feedback"):
+        sections.append(("feedback", "Reviewer feedback", list_html(review["feedback"])))
+    return sections
 
 
 def review_sections(notes, file_anchors):
@@ -70,16 +121,13 @@ def review_sections(notes, file_anchors):
         for i, flow in enumerate(flows):
             walkthrough.append(f'<h3 id="flow-{i}">{h(flow["name"])}</h3><ol>')
             for step in flow["steps"]:
-                path = step["path"]
-                reference = f'<code>{h(path)}:{h(step["line"])}</code>'
-                if path in file_anchors:
-                    reference = f'<a href="#{file_anchors[path]}">{reference}</a>'
+                reference = file_reference(step, file_anchors)
                 walkthrough.append(f'<li><span class="pill">{h(step["kind"])}</span> {reference}'
-                                   f' <code>{h(step["symbol"])}</code>{prose(step["behavior"])}</li>')
+                                   f'{prose(step["behavior"])}</li>')
             walkthrough.append("</ol>")
         sections.extend([("review-plan", "Review plan", plan),
                          ("walkthrough", "Walkthrough", "".join(walkthrough))])
-    sections.extend(findings(notes))
+    sections.extend(context_sections(notes))
     if terms:
         glossary = "".join(f'<dt>{h(item["term"])}</dt><dd>{h(item["meaning"])}</dd>' for item in terms)
         sections.append(("terms", "Terminology", f"<dl>{glossary}</dl>"))
@@ -109,7 +157,9 @@ def render(facts, notes):
         previous = f'<code>{h(item["previous"])}</code> → ' if item["previous"] else ""
         changes.append(f'<li id="{anchor}"><span class="pill">{h(item["source"])}</span>'
                        f'<span class="pill">{h(item["status"])}</span> {previous}<code>{h(item["path"])}</code></li>')
-    sections = review_sections(notes, file_anchors) if notes else []
+    sections = evidence_sections(notes, file_anchors)
+    if notes:
+        sections.extend(review_sections(notes, file_anchors))
     if changes:
         sections.append(("changes", "Changed files", "<ul>" + "".join(changes) + "</ul>"))
     sections.append(("comparison", "Comparison", facts_html))
