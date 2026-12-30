@@ -125,6 +125,10 @@ Run the engine from the original checkout. In these examples, `DM` is the absolu
 - The agent requests draft delivery at both start (or resume) and finish. It reviews the diff and supplies sanitized evidence for the PR. Domestique leaves merging to you.
 - If publication was interrupted, check the remote branch and PR before retrying. Run records and worktrees live under `domestique/runs` and `domestique/trees` in the common Git directory. A verified draft can release a newly created, clean worktree. Ignored files prevent cleanup. Preserve local edits before removing a worktree manually.
 
+## Workflow doctor advisories
+
+Run `$workflow-doctor` in Codex or `/domestique:workflow-doctor` in Claude Code for a read-only review. It checks configuration, tools and queue health, then reports any concrete implementation choices left open by available project guidance. An advisory identifies the affected component, the evidence and consequence, and a focused question for setup. A documentation advisory leaves queue eligibility in place. Unavailable sources are called out separately from missing guidance, and independent work can proceed. [Worked doctor exercises](../plugin/skills/workflow-doctor/references/guidance-examples.md)
+
 ## Implementation routing in Codex
 
 Install the [project agent definition](../.codex/agents/domestique_implementation.toml) at `.codex/agents/domestique_implementation.toml` in the original project checkout and open a Codex session that loads that project's agents. Configure `model` and `model_reasoning_effort` in that file. The supplied definition selects GPT-6.2 Sol with medium reasoning effort. Codex custom roles inherit the parent session's permissions. [Codex subagent configuration](https://learn.chatgpt.com/docs/agent-configuration/subagents)
