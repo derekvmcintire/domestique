@@ -72,8 +72,8 @@ def discover(root):
                           "repository": remote, "base": base, "backlog": backlog,
                           "documents": [p for p in files if p in ("AGENTS.md", "CLAUDE.md")
                                         or "standards" in p],
-                          "manual_labels": ["manual", "live-verification"],
-                          "blocked_labels": ["blocked", "in progress"], "checks": checks,
+                          "manual_labels": [],
+                          "blocked_labels": [], "checks": checks,
                           "allow_drafts": False}}
 
 

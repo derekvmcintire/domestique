@@ -111,6 +111,16 @@ class Queue(unittest.TestCase):
                          ["XX-04"])
         self.assertEqual(select(tickets, opts(), {"aw/xx-01"}, [])["eligible"], ["XX-04"])
 
+    def test_markdown_and_jira_status_exclusions_without_label_filters(self):
+        backlog = BACKLOG.replace("| open |", "| blocked |", 1)
+        backlog = backlog.replace("| Independent | | open |", "| Independent | | in progress |")
+        self.assertEqual(select(rows(backlog), opts("--until-blocked"), set(), [])["eligible"], [])
+        jira = Jira({"jira": JIRA, "manual_labels": [], "blocked_labels": []})
+        items = [jira_issue("DEMO-1", status="1", labels=["topic"]), jira_issue("DEMO-2", status="3")]
+        with patch.object(jira, "api", side_effect=jira_api([{"issues": items, "isLast": True}])):
+            queue = jira.snapshot()
+        self.assertEqual(select(queue, opts("--until-blocked"), set(), [])["eligible"], ["DEMO-1"])
+
     def test_worked_breakdown_resolves_prerequisites_for_markdown_and_github(self):
         example = (PLUGIN / "skills/work-breakdown/references/examples.md").read_text()
         source, proposal = example.split("\n## Tracker proposal\n", maxsplit=1)
@@ -204,7 +214,7 @@ class Queue(unittest.TestCase):
         issues[6]["body"] = "Depends on: #12"
         issues[10]["body"] = "Depends on: #10"
         issues[9]["state"] = "closed"
-        cfg = {**self.cfg, "backlog": "",
+        cfg = {**self.cfg, "backlog": "", "manual_labels": [], "blocked_labels": [],
                "github_project": "https://github.com/users/demo/projects/7"}
         api = GitHub(None, cfg)
         with patch.object(api, "check_repository"), \
@@ -384,6 +394,30 @@ class Repo(unittest.TestCase):
                          {"allow_drafts": True}, {"checks": ["echo one"]}, {"extra": True}):
             with self.assertRaises(ValueError):
                 validate(self.root, {**self.cfg, **override})
+
+    def test_discovered_label_filters_and_existing_project_preferences(self):
+        cfg = self.cfg
+        self.assertEqual((cfg["manual_labels"], cfg["blocked_labels"]), ([], []))
+        issues = [issue(1, labels=[{"name": "needs-owner"}]),
+                  issue(2, labels=[{"name": "on-hold"}]), issue(3, labels=[{"name": "topic"}]),
+                  issue(4, assignees=[{"login": "example"}]), issue(5, body="Depends on: #1")]
+        selection = opts("--until-blocked")
+        queue = github_queue({}, cfg, issues, [])
+        self.assertEqual(select(queue, selection, set(), [])["eligible"], ["XX-01", "XX-02", "XX-03"])
+
+        custom = {**cfg, "manual_labels": ["needs-owner"], "blocked_labels": ["on-hold"]}
+        self.proposal.write_text(json.dumps(custom))
+        configure(self.root, self.proposal, True)
+        saved = discover(self.root)["existing"]
+        self.assertEqual(saved, custom)
+        queue = github_queue({}, saved, issues, [])
+        self.assertEqual(select(queue, selection, set(), [])["eligible"], ["XX-03"])
+        issues[0]["state"] = "closed"
+        queue = github_queue({}, saved, issues, [pull(1, True)])
+        self.assertFalse(queue["XX-01"].done)
+        issues[0]["labels"].append({"name": "verified"})
+        queue = github_queue({}, saved, issues, [])
+        self.assertEqual(select(queue, selection, set(), [])["eligible"], ["XX-03", "XX-05"])
 
     def test_switch_to_project_preserves_existing_configuration(self):
         git(self.root, "remote", "add", "origin", "https://github.com/demo/example.git")

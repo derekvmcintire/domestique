@@ -8,9 +8,11 @@ Review the proposed Markdown backlog rows, GitHub issue drafts or self-contained
 
 ## Queue rules
 
-- **Markdown.** Give each row a unique key, prerequisites and an outcome. Use full dependency keys or comma-separated numbers with the same prefix. References and status are optional. Mark accepted work `done` in the original checkout to unblock its dependents. See the [backlog template](../plugin/templates/backlog.md).
-- **GitHub Issues.** Prefix an issue title with a key such as `[APP-01]` to match a Markdown backlog row. When a backlog is configured, its order guides automatic selection. Otherwise, issues are considered by ascending number. You can also request a specific issue by number.
+- **Markdown.** Give each row a unique key, prerequisites and an outcome. Use full dependency keys or comma-separated numbers with the same prefix. References and status are optional. Rows marked `blocked`, `in progress` or `manual` stay out of automatic selection. Mark accepted work `done` in the original checkout to unblock its dependents. See the [backlog template](../plugin/templates/backlog.md).
+- **GitHub Issues.** Prefix an issue title with a key such as `[APP-01]` to match a Markdown backlog row. When a backlog is configured, its order guides automatic selection. Otherwise, issues are considered by ascending number. Without a Project, the queue uses open/closed state, assignment, dependency and completion evidence, and existing branches and PRs. An open issue with an unrelated label remains eligible when those checks pass. You can also request a specific issue by number.
 - **GitHub Projects.** Set `provider` to `github`, leave `backlog` empty and set `github_project` to a user or organization board URL ending in `/projects/NUMBER`. Your `gh` session needs read access to the board. Automatic selection takes unarchived repository issues in `Todo`, following the board’s Priority option order. Unset priorities go last, and issue number breaks ties.
+
+New setups start with empty manual and blocking label lists. If the repository uses labels for those roles, you can select the relevant names during setup. Rerunning setup preserves configured filters until you choose to edit or clear them.
 
 ### Why a ticket might be skipped
 
