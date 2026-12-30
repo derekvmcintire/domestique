@@ -22,6 +22,7 @@ class Ticket:
     details: str = ""
     pr: str = ""
     automatic: bool = True
+    url: str = ""
 
     @property
     def branch(self):

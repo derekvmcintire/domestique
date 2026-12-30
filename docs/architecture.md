@@ -2,11 +2,13 @@
 
 The host agent conducts the interview, reads requirements, implements changes and assesses acceptance. The same four skills ship in both marketplaces. No nested model invocation, paid API key, background daemon or external database is required.
 
-The CLI validates explicit arguments. The project module discovers configuration and checks origin identity. Markdown and GitHub providers normalize work into Ticket records. Selection is deterministic for a given queue, requested scope, branch list and attempted set. A skipped ticket stays isolated, and fresh snapshots determine subsequent eligibility. An open PR cannot satisfy a prerequisite.
+The CLI validates explicit arguments. The project module discovers configuration and checks origin identity. Markdown, GitHub and Jira Cloud providers normalize work into Ticket records. Selection is deterministic for a given queue, requested scope, branch list and attempted set. A skipped ticket stays isolated, and fresh snapshots determine subsequent eligibility. An open PR cannot satisfy a prerequisite.
 
 Projects can select `none` for the ticket provider. Direct tasks bypass queue selection and provider reads in every project. Their stdin payload is stored in a private record under the common Git directory and excluded from ordinary run output. A generated identity ties the instructions to one worktree across resumes. Local direct tasks use the local base ref. Draft work uses the GitHub origin base independently of the task source, and only GitHub Issues supply a closing reference. Schema 1 configurations retain their existing fields.
 
 The optional `github_project` setting uses a read-only, paginated Projects snapshot to select and order automatic candidates. The GitHub adapter reads repository issues and PRs for the full dependency graph. The queue applies board membership, Status and Priority without changing the evidence required for completion.
+
+The Jira adapter uses read-only Jira Cloud REST requests. It follows cursor pagination, rereads linked prerequisites by key, and feeds the shared queue graph. Configured accepted statuses are the completion evidence, with a human-applied verified label required for manual prerequisites. Jira and GitHub delivery use separate configuration and authentication.
 
 The run coordinator records each transition under the common Git directory. A worktree belongs to a run only while its ticket record names that run. The verification fingerprint covers HEAD, staged entries, tracked changes and nonignored new files. The engine rejects stale evidence. Draft publication requires project opt-in, an explicit draft request at start and finish, a successful check set and a reviewed evidence file. A human or agent still evaluates scope, ownership, output sensitivity and whether review is complete.
 

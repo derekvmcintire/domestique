@@ -7,6 +7,9 @@ import tempfile
 from pathlib import Path
 
 CONFIG = ".workflow/config.json"
+JIRA_SITE = re.compile(r"https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.atlassian\.net")
+JIRA_ORDER = {"priority": "priority DESC", "oldest": "created ASC", "newest": "created DESC"}
+JIRA_ID = re.compile(r"[1-9][0-9]*")
 PROJECT_URL = re.compile(r"https://github\.com/(users|orgs)/([\w.-]+)/projects/([1-9][0-9]*)/?")
 
 
@@ -73,14 +76,54 @@ def discover(root):
                           "allow_drafts": False}}
 
 
+def validate_jira(cfg):
+    require(isinstance(cfg, dict), "Jira configuration must be an object")
+    required = {"site", "order", "ready_statuses", "accepted_statuses",
+                "dependency_type", "dependency_direction"}
+    require(required <= cfg.keys()
+            and cfg.keys() <= required | {"project", "filter", "acceptance_field"},
+            "Missing or unknown Jira configuration keys")
+    require(isinstance(cfg["site"], str) and JIRA_SITE.fullmatch(cfg["site"]),
+            "Use a Jira Cloud site such as https://example.atlassian.net")
+    require(("project" in cfg) != ("filter" in cfg), "Configure one Jira project or saved filter")
+    if "project" in cfg:
+        require(isinstance(cfg["project"], str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", cfg["project"]),
+                "Use an uppercase Jira project key")
+    else:
+        require(isinstance(cfg["filter"], str) and JIRA_ID.fullmatch(cfg["filter"]),
+                "Use a numeric Jira filter ID")
+    require(isinstance(cfg["order"], str) and cfg["order"] in JIRA_ORDER, "Invalid Jira ordering")
+    for name in ("ready_statuses", "accepted_statuses"):
+        values = cfg[name]
+        require(isinstance(values, list) and values and all(
+            isinstance(value, str) and JIRA_ID.fullmatch(value) for value in values),
+            f"Provide Jira status IDs for {name}")
+    require(not set(cfg["ready_statuses"]) & set(cfg["accepted_statuses"]),
+            "Jira ready and accepted statuses must be distinct")
+    require(isinstance(cfg["dependency_type"], str) and JIRA_ID.fullmatch(cfg["dependency_type"]),
+            "Use a numeric Jira dependency link type ID")
+    require(cfg["dependency_direction"] in ("inwardIssue", "outwardIssue"),
+            "Jira dependency direction must be inwardIssue or outwardIssue")
+    if "acceptance_field" in cfg:
+        value = cfg["acceptance_field"]
+        require(isinstance(value, str) and re.fullmatch(r"customfield_[1-9][0-9]*", value),
+                "Use a Jira acceptance field ID such as customfield_10001")
+
+
 def validate(root, cfg):
     require(isinstance(cfg, dict), "Configuration must be an object")
     fields = {"schema", "provider", "repository", "base", "backlog", "documents",
               "manual_labels", "blocked_labels", "checks", "allow_drafts"}
-    actual = set(cfg) - {"github_project"}
+    actual = set(cfg) - {"github_project", "jira"}
     require(actual == fields, f"Missing or unknown keys: {sorted(fields ^ actual)}")
     require(type(cfg["schema"]) is int and cfg["schema"] == 1, "Unsupported config schema")
-    require(cfg["provider"] in ("github", "markdown", "none"), "Use github, markdown or none")
+    require(cfg["provider"] in ("github", "markdown", "none", "jira"),
+            "Use github, markdown, jira or none")
+    require(("jira" in cfg) == (cfg["provider"] == "jira"),
+            "Jira settings require the jira provider")
+    if "jira" in cfg:
+        validate_jira(cfg["jira"])
+        require(not cfg["backlog"], "Jira requires an empty Markdown backlog path")
     require(type(cfg["allow_drafts"]) is bool, "allow_drafts must be boolean")
     for key in ("repository", "base", "backlog"):
         require(isinstance(cfg[key], str), f"{key} must be a string")
