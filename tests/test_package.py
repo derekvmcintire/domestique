@@ -1,9 +1,18 @@
 import json
+import re
 import unittest
 from pathlib import Path
 
 
 class Packaging(unittest.TestCase):
+    def test_checks_run_for_pull_requests_and_main_pushes(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/checks.yml"
+        # Check the event declarations without adding a YAML dependency to the test suite.
+        events = re.search(r"^on:\s*\n((?: +[^\n]+\n)+)", workflow.read_text(), re.MULTILINE)
+        self.assertIsNotNone(events, "Expected the Checks workflow to declare its event filters")
+        entries = re.split(r"\n(?=  \S)", events[1].rstrip())
+        self.assertCountEqual(entries, ["  pull_request:", "  push:\n    branches: [main]"])
+
     def test_marketplaces(self):
         root = Path(__file__).resolve().parents[1]
         for folder in [".claude-plugin", ".agents/plugins"]:
