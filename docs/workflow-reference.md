@@ -50,4 +50,4 @@ To roll back, check out a known-good commit in a local clone, remove the old mar
 ## Development
 
 - Run `python3 -m unittest discover -s tests -q` from this repository. Tests use disposable repositories, a local bare remote and simulated GitHub responses.
-- To track evaluation results, use one local JSON file per project and workflow version. For example, run `python3 tools/eval.py /tmp/trial.json --ticket APP-01 --outcome first --minutes 5` to record cumulative active human minutes. Run the command with just the file to see totals. Tokens are optional.
+- To track evaluation results, follow the [worked workflow evaluation](workflow-evals.md).
