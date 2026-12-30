@@ -88,6 +88,6 @@ Setup writes `.workflow/config.json` for you. This example uses a local Markdown
 | `allow_drafts` | Permits an explicit `--draft` request. Local work remains the default. |
 | `schema` | Config format version. Use `1`. |
 
-For setup problems, run `$workflow-doctor` or `/domestique:workflow-doctor`. For details, see the [queue rules and run recovery guide](docs/workflow-reference.md), [Markdown backlog template](plugin/templates/backlog.md) or [architecture and release checks](docs/architecture.md).
+Run `$workflow-doctor` or `/domestique:workflow-doctor` for setup problems, queue health and actionable guidance gaps. For details, see the [queue rules and run recovery guide](docs/workflow-reference.md), [Markdown backlog template](plugin/templates/backlog.md) or [architecture and release checks](docs/architecture.md).
 
 To measure a workflow change, start with the [worked evaluation guide](docs/workflow-evals.md).

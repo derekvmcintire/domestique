@@ -356,15 +356,21 @@ class Repo(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(self.root, {**cfg, **override})
 
-    def test_guidance_inventory_preserves_preferences_on_setup_rerun(self):
+    def seed_guidance_project(self):
         guide = self.root / "services/sync/docs/guide.md"
         guide.parent.mkdir(parents=True)
-        existing = "# Sync service\n\nUse the fake client in tests.\n"
-        guide.write_text(existing)
+        guide.write_text("# Sync service\n\nUse descriptive read names and the fake client in tests.\n")
         template = self.root / "docs/decision-template.md"
         template.write_text("# Decision\n")
+        (self.root / "AGENTS.md").write_text(
+            "Read services/sync/docs/guide.md for sync. Use docs/decision-template.md for decisions.\n")
         inventory = self.root / "docs/guidance.md"
         inventory.write_text("# Guidance\n\nDeferred: which layer owns external reads?\n")
+        return guide, template, inventory
+
+    def test_guidance_inventory_preserves_preferences_on_setup_rerun(self):
+        guide, template, inventory = self.seed_guidance_project()
+        existing = guide.read_text()
         documents = [str(path.relative_to(self.root)) for path in (guide, template, inventory)]
         cfg = {**self.cfg, "documents": documents}
         self.proposal.write_text(json.dumps(cfg))
@@ -379,6 +385,52 @@ class Repo(unittest.TestCase):
         self.assertEqual(read_config(self.root), cfg)
         self.assertEqual(guide.read_text(), existing + "\n" + rule)
         self.assertEqual(template.read_text(), "# Decision\n")
+
+    def test_doctor_remains_read_only_with_deferred_or_settled_guidance(self):
+        guide, template, inventory = self.seed_guidance_project()
+        service = guide.parent.parent
+        (service / "cli.py").write_text("def list_rows(client):\n    return client.read_rows()\n")
+        (service / "adapter.py").write_text("def read_rows(client):\n    return client.read_rows()\n")
+        (self.root / self.cfg["backlog"]).write_text(
+            "| Ticket | After | Outcome |\n|---|---|---|\n"
+            "| SYNC-01 | — | Add a sync read |\n"
+            "| UI-01 | — | Clarify a UI label |\n")
+        billing_note = "Billing retry ownership: see the approved external guide (currently unavailable).\n"
+        inventory.write_text(inventory.read_text() + "\n" + billing_note)
+        docs = ["AGENTS.md", *(str(path.relative_to(self.root)) for path in (guide, template, inventory))]
+        cfg = {**self.cfg, "documents": docs,
+               "checks": [[sys.executable, "-c", "from pathlib import Path; Path('check-ran').touch()"]]}
+        self.proposal.write_text(json.dumps(cfg))
+        configure(self.root, self.proposal, True)
+        files = [self.root / name for name in git(self.root, "ls-files", "--cached",
+                                                 "--others", "--exclude-standard", "-z").split("\0") if name]
+        previous_results = None
+        for stage in ("deferred boundary", "settled boundary"):
+            with self.subTest(stage=stage):
+                if stage == "settled boundary":
+                    guide.write_text(guide.read_text() +
+                                     "\nNew or changed CLI reads go through the sync adapter. "
+                                     "The existing direct call is legacy.\n")
+                    inventory.write_text("# Guidance\n\nSync I/O boundary: services/sync/docs/guide.md\n\n"
+                                         + billing_note)
+                before = [file.read_bytes() for file in files]
+                before_status = git(self.root, "status", "--porcelain=v1")
+                results = []
+                for args in (("discover",), ("doctor",), ("start", "--plan", "--until-blocked")):
+                    result = self.cli(*args)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    results.append(json.loads(result.stdout))
+                discovered, health, queue = results
+                self.assertEqual(discovered["existing"]["documents"], docs)
+                self.assertEqual(health["configured_checks"], 1)
+                self.assertEqual(queue["eligible"], ["SYNC-01", "UI-01"])
+                self.assertEqual([file.read_bytes() for file in files], before)
+                self.assertEqual(git(self.root, "status", "--porcelain=v1"), before_status)
+                self.assertFalse((self.root / "check-ran").exists())
+                self.assertFalse(self.run.store.exists())
+                if previous_results is not None:
+                    self.assertEqual(results, previous_results)
+                previous_results = results
 
     def test_plan(self):
         self.assertEqual(self.run.begin(opts("--plan"))["eligible"], ["XX-01"])

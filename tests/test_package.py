@@ -28,6 +28,11 @@ class Packaging(unittest.TestCase):
                 self.assertIn(f"]({resource})", brief.read_text())
                 self.assertTrue((brief.parent / resource).is_file())
 
+            doctor = base / "skills/workflow-doctor/SKILL.md"
+            for resource in ("../setup-workflow/references/project-guidance.md", "references/guidance-examples.md"):
+                self.assertIn(f"]({resource})", doctor.read_text())
+                self.assertTrue((doctor.parent / resource).is_file())
+
     def test_eval(self):
         records = [{"outcome": "first", "minutes": 5, "tokens": 100},
                    {"outcome": "abandoned", "minutes": 3}]

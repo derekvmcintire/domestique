@@ -87,6 +87,10 @@ Run the engine from the original checkout. In these examples, `DM` is the absolu
 - The agent requests draft delivery at both start (or resume) and finish. It reviews the diff and supplies sanitized evidence for the PR. Domestique leaves merging to you.
 - If publication was interrupted, check the remote branch and PR before retrying. Run records and worktrees live under `domestique/runs` and `domestique/trees` in the common Git directory. A verified draft can release a newly created, clean worktree. Ignored files prevent cleanup. Preserve local edits before removing a worktree manually.
 
+## Workflow doctor advisories
+
+Run `$workflow-doctor` in Codex or `/domestique:workflow-doctor` in Claude Code for a read-only review. It checks configuration, tools and queue health, then reports any concrete implementation choices left open by available project guidance. An advisory identifies the affected component, the evidence and consequence, and a focused question for setup. A documentation advisory leaves queue eligibility in place. Unavailable sources are called out separately from missing guidance, and independent work can proceed. [Worked doctor exercises](../plugin/skills/workflow-doctor/references/guidance-examples.md)
+
 ## Implementation handoff examples
 
 These sample tickets illustrate the risk classification in the start-work skill. The run IDs, base revisions, files, and tests are synthetic. The same agent handles either class today.
