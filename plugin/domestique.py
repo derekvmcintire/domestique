@@ -22,6 +22,11 @@ def parser():
     setup.add_argument("proposal", type=Path)
     setup.add_argument("--replace", action="store_true")
     sub.add_parser("doctor")
+    context = sub.add_parser("context", allow_abbrev=False)
+    context.add_argument("run")
+    material = context.add_mutually_exclusive_group()
+    material.add_argument("--temporary", action="store_true", help="Allocate a private read directory")
+    material.add_argument("--discard", action="store_true", help="Remove temporary supporting copies")
     walkthrough = sub.add_parser("report", allow_abbrev=False)
     walkthrough.add_argument("subject", nargs="?", help="Ticket key, issue number or run ID")
     walkthrough.add_argument("--ticket", help="Select a ticket within a batch run")
@@ -146,6 +151,8 @@ def execute(args):
                                     accept_active=args.accept_active_changes)
     require(re.fullmatch("[0-9a-f]{32}", args.run), "Invalid run ID")
     runner.load(args.run)
+    if args.action == "context":
+        return runner.context(temporary=args.temporary, discard=args.discard)
     if args.action == "status":
         return runner.data
     if args.action == "route-implementation":
