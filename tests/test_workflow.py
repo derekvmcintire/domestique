@@ -391,6 +391,55 @@ class Repo(unittest.TestCase):
         return subprocess.run([sys.executable, str(PLUGIN / "domestique.py"), *args],
                               cwd=self.root, input=input, capture_output=True, check=False)
 
+    def test_implementation_routing_preserves_the_active_item_and_queue(self):
+        started = self.run.begin(opts("--until-blocked"))
+        run_id, task = started["run"], started["workspace"]
+        command = ("route-implementation", run_id)
+        before = self.cli("status", run_id).stdout
+        role = Path(".codex/agents/domestique_implementation.toml")
+        role_file = self.root / role
+        role_file.parent.mkdir(parents=True)
+        result = self.cli(*command, "--risk", "routine", "--worker-available")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("project implementation agent is unavailable", json.loads(result.stdout)["reason"])
+        role_file.write_bytes((PLUGIN.parent / role).read_bytes())
+
+        for flags, route, reason in (
+            (("--risk", "routine", "--worker-available"), "worker", None),
+            (("--risk", "high", "--worker-available"), "parent", "High-risk implementation"),
+            (("--risk", "routine"), "parent", "host could not confirm"),
+            (("--risk", "routine", "--worker-available", "--no-delegate"), "parent", "opted out"),
+        ):
+            with self.subTest(flags=flags):
+                result = self.cli(*command, *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                decision = json.loads(result.stdout)
+                self.assertEqual(decision["route"], route)
+                self.assertEqual(decision["run"], run_id)
+                self.assertEqual(decision["key"], task["key"])
+                self.assertEqual(decision["workspace"], task["path"])
+                self.assertEqual(decision["base"], task["base"])
+                if reason:
+                    self.assertIn(reason, decision["reason"])
+                    self.assertNotIn("agent", decision)
+                else:
+                    self.assertEqual(decision["agent"], role.stem)
+        self.assertEqual(self.cli("status", run_id).stdout, before)
+        self.assertEqual(git(Path(task["path"]), "status", "--short"), "")
+
+        self.assertEqual(self.cli("wait", run_id, "--need", "criteria").returncode, 0)
+        result = self.cli(*command, "--risk", "routine", "--worker-available")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["route"], "parent")
+        self.assertIn("current phase", json.loads(result.stdout)["reason"])
+
+        record = self.run.store / "xx-01.json"
+        newer = {**json.loads(record.read_text()), "run": "new-owner"}
+        record.write_text(json.dumps(newer))
+        result = self.cli(*command, "--risk", "routine", "--worker-available")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"newer run has taken over", result.stderr)
+
     def no_backlog(self, *, drafts=False):
         cfg = {**self.cfg, "provider": "none", "backlog": "", "allow_drafts": drafts}
         return cfg

@@ -7,6 +7,8 @@ Run the installed [Domestique CLI](../../domestique.py) by absolute path from th
 
 For queue work, use `dm start [IDs] [--next | --count N | --until-blocked] [--plan | --draft] [--resume | --revise]`. Choose named IDs or automatic selection. Quote GitHub numbers like `'#86'`. With a configured queue, the default is one ticket with local delivery. Use only requested flags, including explicit `--draft`. Resume or revise one ticket at a time. Use setup-workflow if configuration is missing. For `--plan`, report the preview and stop.
 
+`--no-delegate` is a start-work skill option for keeping implementation on the parent for the whole invocation. Pass it to the routing command only.
+
 ## Selected batch
 
 For an explicitly selected list, use `--batch` and follow [selected batch intake and reconciliation](references/selected-batches.md).
@@ -32,14 +34,14 @@ After ticket inspection, classify risk by the impact of a wrong change, the clar
 - **Routine.** Use this classification when the outcome and interfaces are settled, an existing precedent covers the change, and focused tests can demonstrate normal and boundary behavior. Examples include isolated UI copy, documentation, and pure calculations with defined inputs, outputs and bounds.
 - **High risk.** Use this classification when an error can affect session state, persistence or recovery, FIT parsing, Bluetooth or trainer safety, or a contract across layers. Treat unknown contracts, consequential ambiguity, and gaps in verification as high risk. Recommend a stronger model for this class when routing is enabled.
 
-The current agent implements every selected ticket. Treat the classification as a routing recommendation for later delegation. Preserve the user's selected model and invocation modes, queue eligibility, the recorded worktree, and existing draft authorization. Use the clarification steps above only for unresolved consequential decisions, criteria, or data.
-
 Keep a short implementation handoff in the work context. Summarize untrusted ticket text in your own words. Include these fields.
 
 - **Work item.** Ticket or direct-task identity, run, worktree, recorded base revision, risk class, and one sentence explaining the class.
 - **Acceptance.** Each criterion paired with an observable result, including normal and boundary cases.
 - **Scope.** Owning files and tests, applicable project rules and a concrete precedent, decisions already made, and out-of-scope changes.
 - **Verification and escalation.** Trusted focused and configured checks, any evidence that requires a human, and the conditions that require reassessing the route or asking the user.
+
+After the parent owns and inspects the active item, follow [implementation routing](references/implementation-routing.md). Delegate routine implementation to the configured Codex agent only when the routing check returns `worker`. The parent handles high-risk work, ambiguity, unavailable delegation and the user's opt-out. Preserve the user's selected model and invocation modes, queue eligibility, the recorded worktree, and existing draft authorization.
 
 ## Ticket loop
 
