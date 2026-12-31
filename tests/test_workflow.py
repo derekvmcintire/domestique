@@ -666,8 +666,11 @@ class Repo(unittest.TestCase):
         self.assertEqual(sorted(resumed.scorecard.root.glob("*/*.json")), event_files)
 
     def test_failed_retry_replaces_saved_passing_evidence(self):
-        command = [sys.executable, "-c", "from pathlib import Path; "
-                   "value = Path('input').read_text(); print(value); raise SystemExit(value != 'pass')"]
+        script = (
+            "from pathlib import Path; "
+            "value = Path('input').read_text(); print(value); raise SystemExit(value != 'pass')"
+        )
+        command = [sys.executable, "-c", script]
         self.cfg["checks"] = [command]
         started = self.run.begin(opts("XX-01"))
         path = Path(started["workspace"]["path"])

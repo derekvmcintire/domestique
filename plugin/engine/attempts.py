@@ -34,10 +34,10 @@ def outcome_attempt(item, config, run):
     functional = None
     if any(type(code) is int and code != 0 for code in codes):
         functional = False
-    elif codes and all(type(code) is int and code == 0 for code in codes):
+    elif (codes and all(type(code) is int and code == 0 for code in codes)
+          and item.get("verification_passed", item.get("phase") != "skipped") is True):
         # Older skipped outcomes may carry a previous attempt's passing results.
-        if item.get("verification_passed", item.get("phase") != "skipped") is True:
-            functional = True
+        functional = True
     return {"ticket": item["key"], "id": item.get("run") or run, "revision": item.get("sha") or item.get("fingerprint"),
             "base_revision": item.get("base"), "configured_guidance": config.get("documents"),
             "checks": [c["command"] for c in checks] if checked else None,
