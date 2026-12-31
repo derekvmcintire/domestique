@@ -1,4 +1,16 @@
-# Domestique
+<p align="center">
+  <img src="resources/domestique_logo1.png"
+       alt="Domestique logo"
+       width="300">
+</p>
+
+<p align="center">
+  <img src="resources/domestique_logo1.png" width="300">
+  <br>
+  <img src="resources/domestique-wordmark.svg" width="400" alt="domestique">
+</p>
+
+<span style="font-family: 'Poppins', sans-serif; font-weight: 700; font-size: 40px;">domestique</span>
 
 Give Codex or Claude Code a backlog and let it pick the next ticket whose dependencies are met. Domestique gives each ticket its own Git worktree, so you can keep using your current checkout while the agent implements the change and runs your project’s checks.
 
@@ -27,10 +39,10 @@ codex plugin add domestique@domestique-tools
 
 Refresh the marketplace first, then refresh Domestique.
 
-| Host | Refresh marketplace | Refresh plugin | Load and verify |
-|---|---|---|---|
-| Codex terminal | `codex plugin marketplace upgrade domestique-tools` | `codex plugin add domestique@domestique-tools` | Restart Codex. Run `codex plugin list --marketplace domestique-tools --json` and check that Domestique is installed. |
-| Claude Code session | `/plugin marketplace update domestique-tools` | `/plugin update domestique@domestique-tools` | Start a fresh session. Check Domestique under **Installed** in `/plugin`. |
+| Host                | Refresh marketplace                                 | Refresh plugin                                 | Load and verify                                                                                                      |
+| ------------------- | --------------------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Codex terminal      | `codex plugin marketplace upgrade domestique-tools` | `codex plugin add domestique@domestique-tools` | Restart Codex. Run `codex plugin list --marketplace domestique-tools --json` and check that Domestique is installed. |
+| Claude Code session | `/plugin marketplace update domestique-tools`       | `/plugin update domestique@domestique-tools`   | Start a fresh session. Check Domestique under **Installed** in `/plugin`.                                            |
 
 To verify the setup change itself, open the installed `setup-workflow/SKILL.md` from the host’s skill listing and look for the **Apply proposal** approval choice. [Plugin maintenance](docs/workflow-reference.md#plugin-maintenance)
 
@@ -53,22 +65,22 @@ Try both tutorials in a disposable seed library project. [Set up your first loca
 
 Use these requests in Codex. In Claude Code, use the corresponding `/domestique:<skill>` command with the same arguments.
 
-| Request | What happens |
-|---|---|
-| `$project-brief` | Turn a project idea or feature notes into a Markdown brief. Use `/domestique:project-brief` in Claude Code. |
-| `$work-breakdown` | Turn a reviewed brief and any existing backlog into a proposed ticket queue. Use `/domestique:work-breakdown` in Claude Code. |
-| `$start-work --plan --until-blocked` | Preview the queue and see why tickets are excluded before creating any worktrees. |
-| `$start-work` | Implement the next eligible ticket locally. |
-| `$start-work --task` | Paste a task on the following lines or in your next message. Works with or without a backlog. |
-| `$start-work #86` | Work on a specific GitHub issue. |
-| `$start-work APP-01 APP-04` | Check the named tickets in order. |
-| `$start-work --count 3` | Work on up to three eligible tickets, one at a time, locally. |
-| `$start-work --until-blocked --draft` | Open one draft PR per completed ticket until no more work is eligible. |
-| `$start-work --ready` | Open a ready-for-review PR for the next eligible ticket. |
-| `$start-work APP-01 --resume --draft` | Reopen earlier local work, verify it and publish a draft. |
-| `$start-work #86 --revise --draft` | Revise an existing Domestique draft. |
-| `$review-work #86` | Get review findings in chat without posting or editing. |
-| `$review-work #86 --report` | Write a self-contained local HTML walkthrough. Add `--review` for a read-only review and recommendation. |
+| Request                               | What happens                                                                                                                  |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `$project-brief`                      | Turn a project idea or feature notes into a Markdown brief. Use `/domestique:project-brief` in Claude Code.                   |
+| `$work-breakdown`                     | Turn a reviewed brief and any existing backlog into a proposed ticket queue. Use `/domestique:work-breakdown` in Claude Code. |
+| `$start-work --plan --until-blocked`  | Preview the queue and see why tickets are excluded before creating any worktrees.                                             |
+| `$start-work`                         | Implement the next eligible ticket locally.                                                                                   |
+| `$start-work --task`                  | Paste a task on the following lines or in your next message. Works with or without a backlog.                                 |
+| `$start-work #86`                     | Work on a specific GitHub issue.                                                                                              |
+| `$start-work APP-01 APP-04`           | Check the named tickets in order.                                                                                             |
+| `$start-work --count 3`               | Work on up to three eligible tickets, one at a time, locally.                                                                 |
+| `$start-work --until-blocked --draft` | Open one draft PR per completed ticket until no more work is eligible.                                                        |
+| `$start-work --ready`                 | Open a ready-for-review PR for the next eligible ticket.                                                                      |
+| `$start-work APP-01 --resume --draft` | Reopen earlier local work, verify it and publish a draft.                                                                     |
+| `$start-work #86 --revise --draft`    | Revise an existing Domestique draft.                                                                                          |
+| `$review-work #86`                    | Get review findings in chat without posting or editing.                                                                       |
+| `$review-work #86 --report`           | Write a self-contained local HTML walkthrough. Add `--review` for a read-only review and recommendation.                      |
 
 If a ticket is ambiguous, the agent asks one focused question and keeps the worktree. Answer to continue in place, or ask to skip the ticket.
 
@@ -93,18 +105,18 @@ Setup writes `.workflow/config.json` for you. This example uses a local Markdown
 }
 ```
 
-| Setting | What it controls |
-|---|---|
-| `provider`, `backlog` | The work source. Use `markdown` with a backlog path, `github` for issues, `jira` for Jira Cloud, or `none` with an empty path for pasted tasks. |
-| `jira` | [Jira Cloud queue settings](docs/workflow-reference.md#jira-cloud) when `provider` is `jira`. |
-| `github_project` | Optional board URL for the `github` provider. Leave `backlog` empty to use the board. |
-| `base`, `repository` | The starting branch and GitHub `owner/repo`. For GitHub queues or PR delivery, use the default branch and a repository matching `origin`. |
-| `documents` | Project files the agent should read, such as coding standards. |
-| `manual_labels`, `blocked_labels` | Optional Jira label filters for human or blocked work. GitHub ignores these lists, including saved legacy values. |
-| `checks` | Commands to run in the ticket worktree, each written as a list of arguments. Review them during setup. A failed check blocks PR delivery. |
-| `allow_drafts` | Permits an explicit `--draft` request. Local work remains the default. |
-| `allow_ready_prs` | Permits an explicit `--ready` request. Defaults to false when omitted. |
-| `schema` | Config format version. Use `1`. |
+| Setting                           | What it controls                                                                                                                                |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`, `backlog`             | The work source. Use `markdown` with a backlog path, `github` for issues, `jira` for Jira Cloud, or `none` with an empty path for pasted tasks. |
+| `jira`                            | [Jira Cloud queue settings](docs/workflow-reference.md#jira-cloud) when `provider` is `jira`.                                                   |
+| `github_project`                  | Optional board URL for the `github` provider. Leave `backlog` empty to use the board.                                                           |
+| `base`, `repository`              | The starting branch and GitHub `owner/repo`. For GitHub queues or PR delivery, use the default branch and a repository matching `origin`.       |
+| `documents`                       | Project files the agent should read, such as coding standards.                                                                                  |
+| `manual_labels`, `blocked_labels` | Optional Jira label filters for human or blocked work. GitHub ignores these lists, including saved legacy values.                               |
+| `checks`                          | Commands to run in the ticket worktree, each written as a list of arguments. Review them during setup. A failed check blocks PR delivery.       |
+| `allow_drafts`                    | Permits an explicit `--draft` request. Local work remains the default.                                                                          |
+| `allow_ready_prs`                 | Permits an explicit `--ready` request. Defaults to false when omitted.                                                                          |
+| `schema`                          | Config format version. Use `1`.                                                                                                                 |
 
 Run `$workflow-doctor` or `/domestique:workflow-doctor` for setup problems, queue health and actionable guidance gaps. For details, see the [queue rules and run recovery guide](docs/workflow-reference.md), [Markdown backlog template](plugin/templates/backlog.md) or [architecture and release checks](docs/architecture.md).
 
