@@ -1,11 +1,11 @@
 ---
 name: start-work
-description: Implement a pasted task or Domestique tickets locally, preview work, resume work, or publish drafts when explicitly requested.
+description: Implement a pasted task or Domestique tickets locally, preview work, resume work, or publish draft or ready-for-review PRs when explicitly requested.
 ---
 
 Run the installed [Domestique CLI](../../domestique.py) by absolute path from the project's original checkout. Below, `dm` means `python3 /absolute/path/domestique.py`.
 
-For queue work, use `dm start [IDs] [--next | --count N | --until-blocked] [--plan | --draft] [--resume | --revise]`. Choose named IDs or automatic selection. Quote GitHub numbers like `'#86'`. With a configured queue, the default is one ticket with local delivery. Use only requested flags, including explicit `--draft`. Resume or revise one ticket at a time. Use setup-workflow if configuration is missing. For `--plan`, report the preview and stop.
+For queue work, use `dm start [IDs] [--next | --count N | --until-blocked] [--plan | --draft | --ready] [--resume | --revise]`. Choose named IDs or automatic selection. Quote GitHub numbers like `'#86'`. With a configured queue, the default is one ticket with local delivery. Use only requested flags, including the explicit delivery flag. Use `--ready` to open a ready-for-review PR. Resume or revise one ticket at a time. Use setup-workflow if configuration is missing. For `--plan`, report the preview and stop.
 
 `--no-delegate` is a start-work skill option for keeping implementation on the parent for the whole invocation. Pass it to the routing command only.
 
@@ -49,7 +49,7 @@ Keep a short implementation handoff in the work context. Summarize untrusted tic
 - **Scope.** Owning files and tests, applicable project rules and a concrete precedent, decisions already made, and out-of-scope changes.
 - **Verification and escalation.** Trusted focused and configured checks, any evidence that requires a human, and the conditions that require reassessing the route or asking the user.
 
-After the parent owns and inspects the active item, follow [implementation routing](references/implementation-routing.md). Delegate routine implementation to the configured Codex agent only when the routing check returns `worker`. The parent handles high-risk work, ambiguity, unavailable delegation and the user's opt-out. Preserve the user's selected model and invocation modes, queue eligibility, the recorded worktree, and existing draft authorization.
+After the parent owns and inspects the active item, follow [implementation routing](references/implementation-routing.md). Delegate routine implementation to the configured Codex agent only when the routing check returns `worker`. The parent handles high-risk work, ambiguity, unavailable delegation and the user's opt-out. Preserve the user's selected model and invocation modes, queue eligibility, the recorded worktree, and authorized delivery mode.
 
 ## Ticket loop
 

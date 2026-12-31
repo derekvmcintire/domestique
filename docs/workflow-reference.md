@@ -42,15 +42,25 @@ Set `provider` to `jira`, leave `backlog` empty, and omit `github_project`. Add 
 - Choose a project key or replace `project` with a numeric saved `filter` ID in a string. Automatic selection uses that scope and orders by Jira priority (`priority`) or creation time (`oldest` or `newest`), then by issue key. A named Jira key can be used independently of the filter.
 - Supply the Jira IDs for ready and accepted statuses and for the dependency link type. Use the API link end that points to the prerequisite. A standard Blocks link uses `inwardIssue` for “is blocked by.” A prerequisite must reach an accepted status. A manual prerequisite also needs a human-applied `verified` label. Unavailable prerequisites returned by Jira block dependent work. [Jira issue linking](https://developer.atlassian.com/cloud/jira/platform/issue-linking-model/)
 - An optional `acceptance_field` selects a Jira text custom field. The queue excludes assigned issues and those with configured manual or blocked labels.
-- Use `$start-work DEMO-42` in Codex or `/domestique:start-work DEMO-42` in Claude Code. The same preview, batch, and resume options apply. Set up GitHub delivery separately to use `--draft` or revise an existing draft. Draft PRs use the Jira key as the title and link to the issue. Jira is accessed read-only.
+- Use `$start-work DEMO-42` in Codex or `/domestique:start-work DEMO-42` in Claude Code. The same preview, batch, and resume options apply. Set up GitHub delivery separately to use `--draft` or `--ready`. To revise a PR, use `--revise` with the matching delivery flag. PRs use the Jira key as the title and link to the issue. Jira is accessed read-only.
 
 ## Pasted tasks
 
-- Put `--plan` or `--draft` on the `$start-work --task` invocation line. Everything pasted on later lines is task text, including issue numbers and flags.
+- Put `--plan`, `--draft` or `--ready` on the `$start-work --task` invocation line. Everything pasted on later lines is task text, including issue numbers and flags.
 - To select one item, use `$start-work --item file PATH`, `--item link URL`, or `--item connector REFERENCE`. In Claude Code, use `/domestique:start-work` with those options. [Selected item intake](../plugin/skills/start-work/references/selected-item.md) uses existing authorized access and the same private direct-task workflow. Ordinary pasted text can contain literal URLs and flags.
 - A local pasted task starts from the configured local base and works offline, even in a project with a GitHub queue. Each new start gets its own ID. Domestique stores the text privately in the common Git directory.
 - For a user-selected list, use `$start-work --batch` in Codex or `/domestique:start-work --batch` in Claude Code. Paste the list or use `--batch file PATH`. [Selected batches](../plugin/skills/start-work/references/selected-batches.md) support preview, stable item IDs, dependencies, and review of revised lists in the same local run.
-- Use `$review-work RUN` to review a pasted task by run ID. For a draft, the same repository, branch, review and check requirements apply as for tickets. A pasted task gets the PR title “Direct task”.
+- Use `$review-work RUN` to review a pasted task by run ID. For a PR, the same repository, branch, review and check requirements apply as for tickets. A pasted task gets the PR title “Direct task”.
+
+## Automatic PR review
+
+1. Install the CodeRabbit GitHub App. Choose **Only select repositories** and select the repository that should receive reviews. CodeRabbit offers free reviews on public repositories. Domestique's `.coderabbit.yaml` asks for automatic reviews on ready PRs targeting the default branch and permits approval after a clean review at low or minimal merge risk. [Install CodeRabbit](https://github.com/apps/coderabbitai) · [Public repository plan](https://www.coderabbit.ai/oss) · [Approval settings](https://docs.coderabbit.ai/reference/configuration)
+2. With the updated Domestique plugin, run `$setup-workflow` in the target checkout and enable ready-for-review PRs. This sets `"allow_ready_prs": true` in `.workflow/config.json`. Choose **Both** to keep draft publication available too.
+3. Run `$start-work --ready` for one eligible ticket. After Domestique verifies and publishes, open the returned URL. Look for **Ready for review**, the CI jobs, and CodeRabbit's review on the published commit. For a follow-up, use `$start-work ISSUE --revise --ready` with the issue number. The same mode applies to `--count` and `--until-blocked`. Ordered stacks use `--stacked --draft`.
+
+**Optional auto-merge.** In the GitHub ruleset targeting `main`, require one approving review, dismiss stale approvals on new commits, and require the CI checks emitted on a test PR. For this repository those checks are `test (3.9)`, `test (3.13)` and `install`. Then enable **Settings → General → Pull Requests → Allow auto-merge** and choose **Enable auto-merge** on a PR while checks or approval are pending. For hands-off operation, CodeRabbit also documents a repository-scoped **Triage → PR Automations** merge rule for eligible accounts. Choose low-risk PRs, disable auto-fix for a merge-only rule, and review the matching scope before enabling it. [GitHub auto-merge](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request) · [CodeRabbit merge automation](https://docs.coderabbit.ai/triage/guides/merge-low-risk-pull-requests)
+
+**Using Gitar.** The same `--ready` command works with Gitar. Its free open-source plan requires a public repository with an OSI-approved license and an accepted application. After approval, connect the repository, enable automatic review, then choose **Settings → Configuration → Approvals** to enable repository-scoped auto-approve and auto-merge. GitHub's required checks and approval rules still apply. [Gitar open-source eligibility](https://docs.gitar.ai/account-billing/plans) · [Gitar auto-merge setup](https://docs.gitar.ai/features/code-review/auto-merge)
 
 ## Ordered draft stacks
 
@@ -151,8 +161,8 @@ Run the engine from the original checkout. In these examples, `DM` is the absolu
 | `python3 "$DM" next "$RUN"` | Advance to the next eligible ticket in the run. |
 
 - Checks run as the current user and time out after 15 minutes each. Use trusted projects and review the commands. The agent records deferred evidence with `--partial`.
-- The agent requests draft delivery at both start (or resume) and finish. It reviews the diff and supplies sanitized evidence for the PR. Domestique leaves merging to you.
-- If publication was interrupted, check the remote branch and PR before retrying. Run records and worktrees live under `domestique/runs` and `domestique/trees` in the common Git directory. A verified draft can release a newly created, clean worktree. Ignored files prevent cleanup. Preserve local edits before removing a worktree manually.
+- The agent requests the same PR mode (`--draft` or `--ready`) at both start (or resume) and finish. It reviews the diff and supplies sanitized evidence for the PR. The repository's review and merge settings govern the published PR.
+- If publication was interrupted, check the remote branch and PR before retrying. Run records and worktrees live under `domestique/runs` and `domestique/trees` in the common Git directory. A verified PR can release a newly created, clean worktree. Ignored files prevent cleanup. Preserve local edits before removing a worktree manually.
 
 ## Workflow doctor advisories
 
@@ -209,11 +219,11 @@ To roll back, check out a known-good commit in a local clone, remove the old mar
 
 ## Batch scorecard
 
-When a queue or selected batch completes or stops with no eligible item, its summary includes a `scorecard`. It counts distinct items started, delivered locally, published as drafts, or skipped by the run. Pending items are unfinished, non-manual items in the requested queue or selected list that this run has yet to attempt. This includes items held by prerequisites or the run's count limit.
+When a queue or selected batch completes or stops with no eligible item, its summary includes a `scorecard`. It counts distinct items started, delivered locally, published as draft or ready PRs, or skipped by the run. Pending items are unfinished, non-manual items in the requested queue or selected list that this run has yet to attempt. This includes items held by prerequisites or the run's count limit.
 
 First-attempt verification is the number of measured items that passed their first check divided by the number with a recorded check attempt. An interrupted check counts as an attempt. Retries count subsequent attempts for the same item, including after resume. Median time to verification uses the elapsed time from initial selection to the first successful check, including any waits. Clarification waits count continuous waiting periods, with their measured duration shown separately. Active human time is unavailable.
 
-The scorecard separates published drafts from their observed adoption. It reports each draft as merged, open, closed without merge, or unavailable using pull requests already observed during normal GitHub queue reads. Local and offline runs still report delivery and timing. Missing measurements appear as unavailable, and `items_with_metrics` shows how many items contributed to timing and verification statistics.
+The scorecard records ready PRs in `ready_prs_published` and `ready_pr_states`. It reports each published PR as merged, open, closed without merge, or unavailable using pull requests already observed during normal GitHub queue reads. Local and offline runs still report delivery and timing. Missing measurements appear as unavailable, and `items_with_metrics` shows how many items contributed to timing and verification statistics.
 
 The local event files under `domestique/metrics` in the common Git directory record only identifiers, timestamps and structured outcomes. Batch previews leave those files untouched. Historical manual evaluation files remain where they were saved.
 

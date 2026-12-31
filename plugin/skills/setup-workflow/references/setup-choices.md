@@ -9,7 +9,7 @@ Use the fictional seed library with branch `main`, `stock.py`, `tests/test_stock
 | Add a backlog? | Set up a backlog / Skip and use pasted tasks | Skip. Use `provider: none` with `backlog: ""`. Move directly to the next unresolved choice. |
 | Supply the existing label standard? | Use the existing standard / Skip extra documents | Skip. Use `documents: []`. |
 | Set an additional convention? | Define it now / Skip conventions | Skip. Continue without writing a convention or asking when to revisit it. |
-| Enable draft PR delivery? | Keep work local (recommended here) / Configure draft PRs | Skip draft setup by choosing local delivery. Use `allow_drafts: false`. |
+| Which PR modes should be available? | Local only (recommended here) / Draft / Ready for review / Both | Skip PR setup by choosing local delivery. Both permissions default to false. |
 
 Keep the local base and confirm the discovered check, `python3 -m unittest discover -s tests`. Show the whole proposal and exact check before applying it. After approval, configure, run doctor, and preview. Expect zero queued tickets. A pasted task with `--plan` previews successfully. The existing backlog and standard files stay in the project.
 
@@ -21,7 +21,7 @@ In a fresh seed library, recommend the existing Markdown queue, `main`, the exis
 
 ## Skip on rerun
 
-Open setup again in the configured Markdown project. For an optional change, offer “Choose a different source” and “Skip and keep the Markdown queue.” Do the same for any other open choice. With all changes skipped, the proposal matches the saved config, configure reports `unchanged`, and the queue preview still lists SEED-01. Keep existing filters, checks and draft permission throughout a rerun unless the maintainer selects a change.
+Open setup again in the configured Markdown project. For an optional change, offer “Choose a different source” and “Skip and keep the Markdown queue.” Do the same for any other open choice. With all changes skipped, the proposal matches the saved config, configure reports `unchanged`, and the queue preview still lists SEED-01. Keep existing filters, checks and PR permissions throughout a rerun unless the maintainer selects a change.
 
 ## Defer a consequential visual standard
 

@@ -142,18 +142,18 @@ class GitHub:
         """Bind PR lookup and publication to one expected target branch."""
         return GitHub(self.root, {**self.cfg, "base": base})
 
-    def lookup(self, branch):
+    def lookup(self, branch, *, draft=True):
         owner = self.repo.split("/")[0]
         prs = [p for p in self.pages(f"/pulls?state=all&head={owner}:{branch}&per_page=100")
                if p["head"]["ref"] == branch and same_repo(p, self.cfg)]
         if not prs:
             return None
-        require(len(prs) == 1 and prs[0]["state"] == "open" and prs[0]["draft"]
-                and prs[0]["base"]["ref"] == self.cfg["base"], "Conflicting, closed or ready PR")
+        require(len(prs) == 1 and prs[0]["state"] == "open" and (draft is None or prs[0]["draft"] is draft)
+                and prs[0]["base"]["ref"] == self.cfg["base"], "Conflicting PR state, delivery mode or base branch")
         return prs[0]
 
-    def publish(self, branch, sha, title, body):
-        prior = self.lookup(branch)
+    def publish(self, branch, sha, title, body, *, draft=True):
+        prior = self.lookup(branch, draft=draft)
         if prior:
             require(prior["head"]["sha"] == sha, "PR head has not reached the pushed SHA")
             previous = prior.get("body") or ""
@@ -165,11 +165,12 @@ class GitHub:
             updated = update_body("", body)
             try:
                 self.api("/pulls", "-f", "head=" + branch, "-f", "base=" + self.cfg["base"],
-                         "-F", "draft=true", "-f", "title=" + title, "-f", "body=" + updated)
+                         "-F", "draft=true" if draft else "draft=false",
+                         "-f", "title=" + title, "-f", "body=" + updated)
             except (ValueError, subprocess.TimeoutExpired):
-                if not self.lookup(branch):
+                if not self.lookup(branch, draft=draft):
                     raise
-        pr = self.lookup(branch)
+        pr = self.lookup(branch, draft=draft)
         require(pr and pr["head"]["sha"] == sha and body in (pr.get("body") or ""),
-                "Draft could not be verified, preserve workspace")
+                "PR could not be verified, preserve workspace")
         return pr["html_url"]

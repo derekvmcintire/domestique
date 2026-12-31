@@ -15,6 +15,11 @@ from engine.report import report
 from engine.run import Run
 
 
+def publication_flags(group):
+    group.add_argument("--draft", action="store_true", help="Publish a draft PR")
+    group.add_argument("--ready", action="store_true", help="Publish a PR ready for review")
+
+
 def parser():
     p = argparse.ArgumentParser(allow_abbrev=False)
     p.add_argument("--version", action="version", version=VERSION)
@@ -55,7 +60,7 @@ def parser():
     selection.add_argument("--until-blocked", action="store_true")
     selection.add_argument("--next", action="store_true")
     mode = start.add_mutually_exclusive_group()
-    mode.add_argument("--draft", action="store_true")
+    publication_flags(mode)
     mode.add_argument("--plan", action="store_true")
     reuse = start.add_mutually_exclusive_group()
     reuse.add_argument("--resume", action="store_true")
@@ -74,12 +79,11 @@ def parser():
             s.add_argument("--need", required=True, choices=("criteria", "data", "decision"))
         if name == "skip":
             s.add_argument("--reason", required=True)
-        if name == "resume-task":
-            s.add_argument("--draft", action="store_true")
+        if name in ("resume-task", "finish"):
+            publication_flags(s.add_mutually_exclusive_group())
         if name == "finish":
             s.add_argument("--reviewed", required=True, help="File containing acceptance evidence",
                            type=Path)
-            s.add_argument("--draft", action="store_true")
             s.add_argument("--partial", action="store_true")
             s.add_argument("--review-notes", type=Path, help="Private revision-bound review JSON for delegated work")
         if name == "route-implementation":
@@ -104,7 +108,8 @@ def options(args):
     if args.stacked:
         require(len(ids) >= 2 and len(set(ids)) == len(ids) and not (args.resume or args.revise)
                 and (args.draft or args.plan), "Stacked work needs ordered distinct tickets and --plan or --draft")
-    return {"ids": ids, "stacked": args.stacked, "draft": args.draft, "plan": args.plan, "revise": args.revise,
+    return {"ids": ids, "stacked": args.stacked, "draft": args.draft, "ready": args.ready,
+            "plan": args.plan, "revise": args.revise,
             "resume": args.resume or args.revise,
             "limit": None if args.until_blocked else (args.count or len(ids) or 1)}
 
@@ -180,7 +185,7 @@ def execute(args):
     if args.action == "task":
         return runner.task_record()
     if args.action == "resume-task":
-        return runner.resume_task(args.draft)
+        return runner.resume_task(args.draft, ready=args.ready)
     if args.action == "next":
         return runner.pick()
     if args.action == "wait":
@@ -191,7 +196,7 @@ def execute(args):
     if args.action == "verify":
         return runner.check()
     notes = json.loads(args.review_notes.read_text(encoding="utf-8")) if args.review_notes else None
-    return runner.finish(args.reviewed.read_text(), args.draft, args.partial, review_notes=notes)
+    return runner.finish(args.reviewed.read_text(), args.draft, args.partial, ready=args.ready, review_notes=notes)
 
 
 if __name__ == "__main__":

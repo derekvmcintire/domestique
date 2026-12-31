@@ -30,7 +30,7 @@ class Run:
             self.delivery = delivery or self.provider
         else:
             self.provider = provider or (Jira(cfg) if cfg["provider"] == "jira" else Markdown(root, cfg))
-            if cfg["allow_drafts"] and self.delivery is None:
+            if (cfg["allow_drafts"] or cfg.get("allow_ready_prs")) and self.delivery is None:
                 self.delivery = GitHub(root, cfg)
 
     def snapshot(self, keys=()):
@@ -47,6 +47,9 @@ class Run:
     def _begin(self, options, task_text=None, *, task_key=None, reference=None):
         require(not options["draft"] or self.cfg["allow_drafts"],
                 "Drafts disabled in this project's config")
+        require(not options.get("ready") or self.cfg.get("allow_ready_prs"),
+                "Ready PRs disabled in this project's config")
+        require(not (options.get("ready") and options["draft"]), "Choose one publication mode")
         if task_text is not None:
             require(task_text.strip(), "Provide nonempty task instructions")
         if self.cfg["provider"] == "none" and task_text is None and not task_key:
@@ -144,10 +147,10 @@ class Run:
     def task_record(self):
         return json.loads(self.instructions_path().read_text(encoding="utf-8"))
 
-    def resume_task(self, draft):
+    def resume_task(self, draft, *, ready=False):
         key = self.data.get("task_key")
         require(self.instructions_path().is_file(), "Missing direct task instructions")
-        options = {**self.data["options"], "draft": draft, "resume": True}
+        options = {**self.data["options"], "draft": draft, "ready": ready, "resume": True}
         return self.begin(options, task_key=key)
 
     def pick(self, task_text=None, *, reference=None):
@@ -160,9 +163,10 @@ class Run:
         if data.get("stack") and len(data["outcomes"]) == len(data["stack"]):
             return {"complete": True, "outcomes": data["outcomes"]}
         ordinary_queue = not (direct or data.get("batch"))
-        remote_base = opts["draft"] or (ordinary_queue and self.cfg["provider"] == "github")
+        publishing = opts["draft"] or opts.get("ready", False)
+        remote_base = publishing or (ordinary_queue and self.cfg["provider"] == "github")
         if remote_base and not opts["plan"]:
-            if opts["draft"] and (direct or self.cfg["provider"] != "github"):
+            if publishing and (direct or self.cfg["provider"] != "github"):
                 self.delivery.check_repository()
             git(self.root, "fetch", "--no-tags", "origin",
                 "refs/heads/*:refs/remotes/origin/*")
@@ -197,18 +201,19 @@ class Run:
         record = self.store / (ticket.branch.split("/")[1] + ".json")
         prior = json.loads(record.read_text()) if record.is_file() else None
         expected_pr = ticket.pr
+        expected_draft = opts["draft"] if publishing else None
         if opts["revise"] and self.cfg["provider"] == "jira" and not direct:
             require(self.delivery is not None, "Jira revision requires GitHub delivery")
-            if not opts["draft"]:
+            if not publishing:
                 self.delivery.check_repository()
-            jira_pr = self.delivery.lookup(ticket.branch)
-            require(jira_pr, "Revision requires an existing open draft PR")
+            jira_pr = self.delivery.lookup(ticket.branch, draft=expected_draft)
+            require(jira_pr, "Revision requires an existing open PR")
             expected_pr = jira_pr["html_url"]
         require(not opts["revise"] or expected_pr, "Revision requires an existing open PR")
         if ticket.pr:
             if self.delivery is None:
                 raise ValueError("Current provider cannot inspect a PR")
-            pr = self.delivery.lookup(ticket.branch)
+            pr = self.delivery.lookup(ticket.branch, draft=expected_draft)
             require(pr and pr["html_url"] == ticket.pr, "PR does not match this workflow branch")
         if remote_base and opts["resume"] and (direct or self.cfg["provider"] != "github"):
             base = "refs/remotes/origin/" + self.cfg["base"]
@@ -239,7 +244,7 @@ class Run:
         self.save()
         self.scorecard.record(task, "resume" if opts["resume"] else "start")
         return {"run": data["id"], "ticket": asdict(ticket), "workspace": task,
-                "draft": opts["draft"], "documents": self.cfg["documents"]}
+                "draft": opts["draft"], "ready": opts.get("ready", False), "documents": self.cfg["documents"]}
 
     def context(self, *, temporary=False, discard=False):
         task, _ = self.current()
@@ -254,7 +259,7 @@ class Run:
         if "need" in task:
             workspace["need"] = task["need"]
         return {"run": self.data["id"], "workspace": workspace, "documents": self.cfg["documents"],
-                "draft": self.data["options"]["draft"]}
+                "draft": self.data["options"]["draft"], "ready": self.data["options"].get("ready", False)}
 
     def current(self):
         task = self.data["active"]
@@ -337,9 +342,11 @@ class Run:
         self.scorecard.record(task, task["phase"])
         return task
 
-    def finish(self, evidence, draft, partial, *, review_notes=None):
+    def finish(self, evidence, draft, partial, *, ready=False, review_notes=None):
         task, path = self.current()
-        require(draft == self.data["options"]["draft"], "Delivery mode differs from start")
+        options = self.data["options"]
+        require(draft == options["draft"] and ready == options.get("ready", False),
+                "Delivery mode differs from start")
         require(evidence.strip(), "Supply acceptance evidence after review")
         recovering = task.get("base_branch") and task["phase"] in ("publishing", "committed", "published")
         if recovering:
@@ -365,10 +372,10 @@ class Run:
             require(task.get("batch_revision") == revision, "Verify the current selected item first")
         supporting.discard(self.store, task)
         task.update(evidence=evidence, partial=partial)
-        if not draft:
+        if not (draft or ready):
             task["phase"] = "local"
             return self.conclude()
-        require(self.cfg["allow_drafts"], "Publishing is disabled")
+        require(self.cfg["allow_drafts"] if draft else self.cfg.get("allow_ready_prs"), "Publishing is disabled")
         if self.delivery is None:
             raise ValueError("Current provider cannot publish")
         if self.data.get("task_key"):
@@ -398,7 +405,7 @@ class Run:
             delivery = delivery.for_base(task["base_branch"])
             sha, remote = stack.commit(self.root, delivery, path, task, title, ticket.pr, self.save)
         else:
-            prior = self.delivery.lookup(branch)
+            prior = self.delivery.lookup(branch, draft=draft)
             remote = ws.remote_sha(self.root, branch)
             for expected in (task.get("expected_pr"), ticket.pr):
                 require(not expected or (prior and prior["html_url"] == expected), "Different PR now owns ticket")
@@ -422,8 +429,8 @@ class Run:
             body += f"\n\n{link} #{ticket.number}"
         elif ticket.url:
             body += f"\n\nJira issue [{ticket.key}]({ticket.url})"
-        url = delivery.publish(branch, sha, title, body)
-        task.update(phase="published", url=url)
+        url = delivery.publish(branch, sha, title, body, draft=draft)
+        task.update(phase="published", url=url, ready=ready)
         result = self.conclude()
         try:
             result["cleanup"] = ws.cleanup(self.root, task, delivery)

@@ -391,7 +391,8 @@ class Repo(unittest.TestCase):
     def test_config(self):
         self.assertEqual(configure(self.root, self.proposal, False), "unchanged")
         for override in ({"schema": 2}, {"documents": ["../config.json"]}, {"checks": []},
-                         {"allow_drafts": True}, {"checks": ["echo one"]}, {"extra": True}):
+                         {"allow_drafts": True}, {"allow_ready_prs": True}, {"allow_ready_prs": "yes"},
+                         {"checks": ["echo one"]}, {"extra": True}):
             with self.assertRaises(ValueError):
                 validate(self.root, {**self.cfg, **override})
 
@@ -610,7 +611,8 @@ class Repo(unittest.TestCase):
         self.assertTrue(completed["complete"])
         self.assertEqual(completed["skipped"]["XX-02"], "needs XX-01")
         self.assertEqual(card, {
-            "started": 2, "delivered_local": 1, "drafts_published": 0, "skipped": 1, "pending": 1,
+            "started": 2, "delivered_local": 1, "drafts_published": 0, "ready_prs_published": 0,
+            "ready_pr_states": {}, "skipped": 1, "pending": 1,
             "items_with_metrics": 2, "first_verification": {"passed": 1, "checked": 2},
             "verification_retries": 1, "clarification_waits": 1, "clarification_wait_seconds": 20,
             "median_seconds_to_verification": 35, "active_human_seconds": None, "draft_states": {},
@@ -817,6 +819,70 @@ class Repo(unittest.TestCase):
         self.assertEqual((path / "change").read_text(), "keep this edit")
         self.assertFalse(result["draft"])
         self.assertTrue(resumed.check()["passed"])
+
+    def test_ready_requires_separate_authorization_in_legacy_projects(self):
+        legacy = {key: value for key, value in self.cfg.items() if key != "allow_ready_prs"}
+        self.assertEqual(validate(self.root, legacy), legacy)
+        runner = Run(self.root, {**legacy, "allow_drafts": True})
+        with self.assertRaisesRegex(ValueError, "Ready PRs disabled"):
+            runner.begin(opts("--ready"))
+        self.assertFalse(runner.store.exists())
+        for flags in [("start", "--plan", "--ready"), ("start", "--draft", "--ready"),
+                      ("resume-task", "run", "--draft", "--ready"),
+                      ("finish", "run", "--reviewed", "file", "--draft", "--ready")]:
+            self.assertEqual(self.cli(*flags).returncode, 2)
+        with self.assertRaisesRegex(ValueError, "Stacked"):
+            opts("XX-01", "XX-02", "--stacked", "--ready")
+
+    def test_ready_publication_survives_reload_and_confirms_remote_state(self):
+        remote = self.root.parent / "ready.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "allow_ready_prs": True, "repository": "demo/example"}
+        runner = Run(self.root, cfg)
+        pulls = []
+        branch = "aw/xx-01"
+
+        def api(endpoint="", *args):
+            if not endpoint:
+                return json.dumps({"full_name": cfg["repository"], "default_branch": "main"})
+            self.assertEqual(endpoint, "/pulls")
+            fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+            self.assertEqual((fields["draft"], fields["base"], fields["head"]), ("false", "main", branch))
+            pulls.append({"state": "open", "draft": False, "base": {"ref": "main"},
+                          "head": {"ref": branch, "sha": git(remote, "rev-parse", branch),
+                                   "repo": {"full_name": cfg["repository"]}},
+                          "html_url": "https://example.org/pull/1", "body": fields["body"]})
+            raise ValueError("Lost create response")
+
+        with patch.object(GitHub, "api", side_effect=api), patch.object(GitHub, "pages", return_value=pulls):
+            started = runner.begin(opts("XX-01", "--ready"))
+            runner = Run(self.root, cfg)
+            runner.load(started["run"])
+            self.assertTrue(runner.context()["ready"])
+            path = Path(started["workspace"]["path"])
+            (path / "change").write_text("Synthetic change")
+            git(path, "add", "change")
+            with self.assertRaisesRegex(ValueError, "Verify the current changes"):
+                runner.finish("Reviewed", False, False, ready=True)
+            self.assertTrue(runner.check()["passed"])
+            for draft in (False, True):
+                with self.assertRaisesRegex(ValueError, "Delivery mode differs"):
+                    runner.finish("Reviewed", draft, False)
+            self.assertEqual(git(remote, "branch", "--list", branch), "")
+            result = runner.finish("Reviewed", False, False, ready=True)
+            self.assertEqual(result["url"], pulls[0]["html_url"])
+            self.assertEqual(len(pulls), 1)
+            self.assertFalse(path.exists())
+            card = runner.pick()["scorecard"]
+            self.assertEqual((card["drafts_published"], card["ready_prs_published"]), (0, 1))
+            self.assertEqual(card["ready_pr_states"], {"XX-01": "unavailable"})
+            with self.assertRaisesRegex(ValueError, "Conflicting"):
+                runner.delivery.lookup(branch, draft=True)
+            pulls[0]["draft"] = True
+            with self.assertRaisesRegex(ValueError, "Conflicting"):
+                runner.delivery.lookup(branch, draft=False)
 
     def test_direct_task_draft_uses_delivery_without_closing_reference(self):
         remote = self.root.parent / "direct.git"
@@ -1397,10 +1463,10 @@ class Repo(unittest.TestCase):
                 tickets["XX-01"].number = 15
                 return tickets
 
-            def lookup(self, branch):
+            def lookup(self, branch, *, draft=True):
                 return self.pr
 
-            def publish(self, branch, sha, title, body):
+            def publish(self, branch, sha, title, body, *, draft=True):
                 self.pr = {"head": {"sha": sha}, "html_url": "url", "body": body}
                 return "url"
         fake = Fake()

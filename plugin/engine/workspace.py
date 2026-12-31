@@ -112,7 +112,7 @@ def remote_sha(root, branch):
 def staged_tree(path, task):
     require(not git(path, "diff", "--name-only") and
             not git(path, "ls-files", "--others", "--exclude-standard"),
-            "Inspect unstaged and untracked files before draft delivery")
+            "Inspect unstaged and untracked files before PR delivery")
     require(git(path, "rev-parse", "HEAD") == task["start"], "Unexpected commit during work")
     git(path, "diff", "--cached", "--check")
     return git(path, "write-tree")
@@ -133,7 +133,7 @@ def cleanup(root, task, provider):
     branch, sha = task["branch"], task["sha"]
     if not task["created"]:
         return f"Retained resumed worktree {path}"
-    pr = provider.lookup(branch)
+    pr = provider.lookup(branch, draft=not task.get("ready", False))
     require(pr and pr["head"]["sha"] == sha and pr["html_url"] == task["url"]
             and remote_sha(root, branch) == sha, "Published state changed")
     require(git(path, "rev-parse", "HEAD") == sha == git(root, "rev-parse", "refs/heads/" + branch),

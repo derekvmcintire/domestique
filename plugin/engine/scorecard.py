@@ -86,8 +86,10 @@ class Scorecard:
         attempted = set(run["attempted"])
         outcomes = {task["key"]: task for task in run["outcomes"]}
         delivery = Counter(task["phase"] for task in outcomes.values())
-        draft_states = {key: pull_states.get(task.get("url"), "unavailable")
-                        for key, task in outcomes.items() if task["phase"] == "published"}
+        pr_states = {key: pull_states.get(task.get("url"), "unavailable")
+                     for key, task in outcomes.items() if task["phase"] == "published"}
+        ready_states = {key: state for key, state in pr_states.items() if outcomes[key].get("ready")}
+        draft_states = {key: state for key, state in pr_states.items() if key not in ready_states}
         adoption = Counter(draft_states.values())
         measured = [result for task in outcomes.values() if (result := self.measurement(task)) is not None]
         available = bool(measured) or not attempted
@@ -95,7 +97,8 @@ class Scorecard:
         waits_complete = available and all(item["waited"] is not None for item in measured)
         return {
             "started": len(attempted), "delivered_local": delivery["local"],
-            "drafts_published": delivery["published"], "skipped": delivery["skipped"],
+            "drafts_published": len(draft_states), "ready_prs_published": len(ready_states),
+            "ready_pr_states": ready_states, "skipped": delivery["skipped"],
             "pending": pending_items(tickets, run["options"], attempted),
             "items_with_metrics": len(measured),
             "first_verification": {
