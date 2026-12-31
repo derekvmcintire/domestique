@@ -202,13 +202,13 @@ class Run:
         prior = json.loads(record.read_text()) if record.is_file() else None
         expected_pr = ticket.pr
         expected_draft = opts["draft"] if publishing else None
-        if opts["revise"] and self.cfg["provider"] == "jira" and not direct:
-            require(self.delivery is not None, "Jira revision requires GitHub delivery")
+        if opts["revise"] and self.cfg["provider"] in ("markdown", "jira") and not direct:
+            require(self.delivery is not None, "Revision requires GitHub delivery")
             if not publishing:
                 self.delivery.check_repository()
-            jira_pr = self.delivery.lookup(ticket.branch, draft=expected_draft)
-            require(jira_pr, "Revision requires an existing open PR")
-            expected_pr = jira_pr["html_url"]
+            existing = self.delivery.lookup(ticket.branch, draft=expected_draft)
+            require(existing, "Revision requires an existing open PR")
+            expected_pr = existing["html_url"]
         require(not opts["revise"] or expected_pr, "Revision requires an existing open PR")
         if ticket.pr:
             if self.delivery is None:

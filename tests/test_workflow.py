@@ -923,6 +923,101 @@ class Repo(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Conflicting"):
                 runner.delivery.lookup(branch, draft=False)
 
+    def test_markdown_revision_updates_existing_draft_and_ready_prs(self):
+        remote = self.root.parent / "markdown.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "allow_drafts": True, "allow_ready_prs": True, "repository": "demo/example"}
+        pulls = []
+        writes = []
+
+        def pages(endpoint):
+            return [{**p, "head": {**p["head"], "sha": git(remote, "rev-parse", p["head"]["ref"])}}
+                    for p in pulls]
+
+        def api(endpoint="", *args):
+            if not endpoint:
+                return json.dumps({"full_name": cfg["repository"], "default_branch": "main"})
+            writes.append(endpoint)
+            fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+            if endpoint == "/pulls":
+                number = len(pulls) + 1
+                pulls.append({"number": number, "state": "open", "draft": fields["draft"] == "true",
+                              "base": {"ref": fields["base"]},
+                              "head": {"ref": fields["head"], "repo": {"full_name": cfg["repository"]}},
+                              "html_url": f"https://example.org/pull/{number}", "body": fields["body"]})
+            else:
+                number = int(endpoint.rsplit("/", 1)[1])
+                self.assertIn("PATCH", args)
+                pulls[number - 1]["body"] = fields["body"]
+            return "{}"
+
+        with patch.object(GitHub, "api", side_effect=api), patch.object(GitHub, "pages", side_effect=pages):
+            for ticket, flag, draft in (("XX-01", "--draft", True), ("XX-04", "--ready", False)):
+                with self.subTest(flag=flag):
+                    runner = Run(self.root, cfg)
+                    first = runner.begin(opts(ticket, flag))["workspace"]
+                    path = Path(first["path"])
+                    branch = first["branch"]
+                    (path / "change").write_text("Initial change")
+                    if draft:
+                        (path / "ignored").write_text("Keep this workspace")
+                    git(path, "add", "change")
+                    self.assertTrue(runner.check()["passed"])
+                    original = runner.finish("Initial evidence", draft, False, ready=not draft)
+                    self.assertEqual(path.exists(), draft)
+
+                    pr = pulls[-1]
+                    pr["body"] = "Reviewer note\n\n" + pr["body"]
+                    known = list(pulls)
+                    with self.assertRaisesRegex(ValueError, "Revision requires an existing open PR"):
+                        pulls.pop()
+                        runner.begin(opts(ticket, "--revise", flag))
+                    pulls[:] = known
+                    for changes in ({"state": "closed"}, {"base": {"ref": "release"}}, {"draft": not draft}):
+                        with self.subTest(changes=changes):
+                            pulls[-1] = {**pr, **changes}
+                            with self.assertRaisesRegex(ValueError, "Conflicting PR state"):
+                                runner.begin(opts(ticket, "--revise", flag))
+                    pulls[-1] = pr
+                    pulls.append({**pr, "html_url": "https://example.org/pull/999"})
+                    with self.assertRaisesRegex(ValueError, "Conflicting PR state"):
+                        runner.begin(opts(ticket, "--revise", flag))
+                    pulls[:] = known
+                    self.assertEqual(git(remote, "rev-parse", branch), original["sha"])
+                    self.assertEqual(path.exists(), draft)
+
+                    revised = runner.begin(opts(ticket, "--revise", flag))["workspace"]
+                    self.assertEqual(revised["path"], str(path))
+                    self.assertEqual(revised["start"], original["sha"])
+                    (path / "change").write_text("Revised change")
+                    git(path, "add", "change")
+                    self.assertTrue(runner.check()["passed"])
+                    url = pr["html_url"]
+                    pr["html_url"] = "https://example.org/pull/999"
+                    prior_writes = writes.copy()
+                    with self.assertRaisesRegex(ValueError, "Different PR now owns ticket"):
+                        runner.finish("Revised evidence", draft, False, ready=not draft)
+                    self.assertEqual(git(remote, "rev-parse", branch), original["sha"])
+                    self.assertEqual(writes, prior_writes)
+                    self.assertEqual(git(path, "show", ":change"), "Revised change")
+                    pr["html_url"] = url
+
+                    result = runner.finish("Revised evidence", draft, False, ready=not draft)
+                    self.assertEqual(result["url"], original["url"])
+                    self.assertEqual(git(remote, "rev-parse", branch), result["sha"])
+                    self.assertEqual(git(remote, "rev-parse", result["sha"] + "^"), original["sha"])
+                    self.assertIn("Reviewer note", pr["body"])
+                    self.assertIn("Revised evidence", pr["body"])
+                    self.assertNotIn("Initial evidence", pr["body"])
+        self.assertEqual(writes, ["/pulls", "/pulls/1", "/pulls", "/pulls/2"])
+
+    def test_markdown_revision_requires_configured_delivery(self):
+        with self.assertRaisesRegex(ValueError, "Revision requires GitHub delivery"):
+            self.run.begin(opts("XX-01", "--revise"))
+        self.assertFalse(self.run.store.exists())
+
     def test_direct_task_draft_uses_delivery_without_closing_reference(self):
         remote = self.root.parent / "direct.git"
         git(self.root, "init", "--bare", str(remote))
