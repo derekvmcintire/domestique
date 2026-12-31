@@ -580,6 +580,39 @@ class Repo(unittest.TestCase):
         configure(self.root, self.proposal, True)
         self.assertEqual(read_config(self.root), {**legacy, "allow_ready_prs": True})
 
+    @unittest.skipUnless(sys.platform != "win32", "requires POSIX executable permission bits")
+    def test_doctor_checks_executable_paths_without_running_scripts(self):
+        script = self.root / "check.sh"
+        script.write_text("#!/bin/sh\ntouch doctor-ran\n")
+        (self.root / "directory").mkdir()
+        refs = git(self.root, "show-ref")
+        registered = worktrees(self.root)
+        for mode, command, success in (
+            (0o644, ["./check.sh"], False),
+            (0o755, ["./check.sh"], True),
+            (0o644, ["sh", "./check.sh"], True),
+            (0o644, ["./directory"], False),
+            (0o644, ["./missing"], False),
+        ):
+            with self.subTest(mode=mode, command=command):
+                script.chmod(mode)
+                cfg = {**self.cfg, "checks": [command]}
+                self.proposal.write_text(json.dumps(cfg))
+                configure(self.root, self.proposal, True)
+                before = git(self.root, "status", "--porcelain")
+                result = self.cli("doctor")
+                if success:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(command[0], json.loads(result.stdout)["tools"])
+                else:
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(command[0].encode(), result.stderr)
+                self.assertEqual(git(self.root, "status", "--porcelain"), before)
+                self.assertEqual(git(self.root, "show-ref"), refs)
+                self.assertEqual(worktrees(self.root), registered)
+                self.assertFalse((self.root / "doctor-ran").exists())
+                self.assertFalse(self.run.store.exists())
+
     def test_doctor_remains_read_only_with_deferred_or_settled_guidance(self):
         guide, template, inventory = self.seed_guidance_project()
         service = guide.parent.parent

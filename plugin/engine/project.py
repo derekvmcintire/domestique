@@ -1,5 +1,6 @@
 """Discover repository conventions without executing project code."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -188,12 +189,19 @@ def configure(root, proposal, replace):
     return "configured"
 
 
+def is_executable(root, command):
+    if os.path.dirname(command):
+        path = root / command
+        return path.is_file() and os.access(path, os.X_OK)
+    return shutil.which(command) is not None
+
+
 def doctor(root, cfg):
     tools = {c[0] for c in cfg["checks"]} | {"git"}
     uses_github = cfg["provider"] == "github" or cfg["allow_drafts"] or cfg.get("allow_ready_prs", False)
     if uses_github:
         tools.add("gh")
-    missing = sorted(t for t in tools if not (shutil.which(t) if "/" not in t else (root / t).is_file()))
+    missing = sorted(tool for tool in tools if not is_executable(root, tool))
     require(not missing, f"Missing executables: {missing}")
     if uses_github:
         command(root, "gh", "auth", "status", "--hostname", "github.com")
