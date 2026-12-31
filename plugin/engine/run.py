@@ -39,13 +39,7 @@ class Run:
             return self.provider.snapshot(keys)
         return self.provider.snapshot()
 
-    def begin(self, options, task_text=None, *, task_key=None):
-        return self._begin(options, task_text, task_key=task_key)
-
-    def begin_item(self, options, instructions, reference):
-        return self._begin(options, instructions, reference=reference)
-
-    def _begin(self, options, task_text=None, *, task_key=None, reference=None):
+    def begin(self, options, task_text=None, *, task_key=None, reference=None):
         require(not options["draft"] or self.cfg["allow_drafts"],
                 "Drafts disabled in this project's config")
         require(not options.get("ready") or self.cfg.get("allow_ready_prs"),
