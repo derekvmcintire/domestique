@@ -1620,9 +1620,9 @@ class Repo(unittest.TestCase):
                 self.assertEqual(revised.returncode, 0, revised.stderr)
             return verify(*args)
 
-        with patch.object(workspace, "verify", side_effect=revise_during_verification):
-            with self.assertRaisesRegex(ValueError, "Verification was superseded"):
-                self.run.check()
+        paused_verify = patch.object(workspace, "verify", side_effect=revise_during_verification)
+        with paused_verify, self.assertRaisesRegex(ValueError, "Verification was superseded"):
+            self.run.check()
         with self.assertRaisesRegex(ValueError, "Verify the current selected item"):
             self.run.finish("Reviewed", False, False)
         self.assertTrue(self.run.check()["passed"])
