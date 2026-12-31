@@ -1,6 +1,6 @@
 # Set up your first local ticket
 
-You'll give a fictional seed library a Markdown queue and ask Domestique to update its inventory label. Use a terminal for shell blocks and a Codex or Claude Code chat for host prompts. Start with Git 2.30+, Python 3.9+ and the [plugin installed](../README.md#install).
+You'll give a fictional seed library a Markdown queue and ask Domestique to update its inventory label. Use a terminal for shell blocks and a Codex or Claude Code chat for host prompts. Start with Git 2.36+, Python 3.9+ and the [plugin installed](../README.md#install).
 
 ## 1. Create the starting project
 

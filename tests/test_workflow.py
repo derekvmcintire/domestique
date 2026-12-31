@@ -6,17 +6,20 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.client import IncompleteRead
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugin"
 sys.path.insert(0, str(PLUGIN))
 from domestique import options, parser
+from engine import batch, workspace
 from engine.github import GitHub, update_body
 from engine.jira import Jira, JiraError
-from engine.project import configure, discover, git, read_config, validate
+from engine.project import configure, discover, doctor, git, read_config, validate
 from engine.queue import Markdown, github_queue, graph, rows, select
 from engine.run import Run
 from engine.scorecard import NANOSECONDS
@@ -273,6 +276,26 @@ class Queue(unittest.TestCase):
         self.assertIn("Reviewer notes", revised)
         self.assertIn("Follow-up", revised)
         self.assertEqual(update_body(revised, "Refs #7"), revised)
+
+    def test_publication_refuses_a_missing_or_replaced_pinned_pr(self):
+        api = GitHub(None, self.cfg)
+        expected = "https://example.org/pull/1"
+        replacement = {"number": 2, "head": {"sha": "abc"}, "body": "text",
+                       "html_url": "https://example.org/pull/2"}
+        for found in (None, replacement):
+            with self.subTest(found=found), patch.object(api, "lookup", return_value=found), \
+                    patch.object(api, "api") as write:
+                with self.assertRaisesRegex(ValueError, "Expected PR changed or disappeared"):
+                    api.publish("branch", "abc", "title", "text", expected_pr=expected)
+                write.assert_not_called()
+
+        original = {**replacement, "number": 1, "html_url": expected, "body": ""}
+        with patch.object(api, "lookup", side_effect=[original, replacement]), \
+                patch.object(api, "api") as write:
+            with self.assertRaisesRegex(ValueError, "PR could not be verified"):
+                api.publish("branch", "abc", "title", "text", expected_pr=expected)
+            self.assertEqual(write.call_args.args[0], "/pulls/1")
+            self.assertEqual(write.call_count, 1)
 
     def test_reconcile_timeout(self):
         api = GitHub(None, self.cfg)
@@ -577,7 +600,56 @@ class Repo(unittest.TestCase):
         configure(self.root, self.proposal, True)
         self.assertEqual(read_config(self.root), {**legacy, "allow_ready_prs": True})
 
+    def test_doctor_reports_missing_nul_delimited_worktree_listing(self):
+        with patch("engine.project.git", side_effect=ValueError("unknown switch z")) as run_git, \
+                self.assertRaisesRegex(ValueError, r"worktree list --porcelain -z.*Git 2\.36 or newer"):
+            doctor(self.root, self.cfg)
+        run_git.assert_called_once_with(self.root, "worktree", "list", "--porcelain", "-z")
+        self.assertEqual(worktrees(self.root), {"main": self.root})
+        self.assertFalse(self.run.store.exists())
+
+    @unittest.skipUnless(sys.platform != "win32", "requires POSIX executable permission bits")
+    def test_doctor_checks_executable_paths_without_running_scripts(self):
+        script = self.root / "check.sh"
+        script.write_text("#!/bin/sh\ntouch doctor-ran\n")
+        (self.root / "directory").mkdir()
+        refs = git(self.root, "show-ref")
+        registered = worktrees(self.root)
+        for mode, command, success in (
+            (0o644, ["./check.sh"], False),
+            (0o755, ["./check.sh"], True),
+            (0o644, ["sh", "./check.sh"], True),
+            (0o644, ["./directory"], False),
+            (0o644, ["./missing"], False),
+        ):
+            with self.subTest(mode=mode, command=command):
+                script.chmod(mode)
+                cfg = {**self.cfg, "checks": [command]}
+                self.proposal.write_text(json.dumps(cfg))
+                configure(self.root, self.proposal, True)
+                before = git(self.root, "status", "--porcelain")
+                result = self.cli("doctor")
+                if success:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(command[0], json.loads(result.stdout)["tools"])
+                else:
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(command[0].encode(), result.stderr)
+                self.assertEqual(git(self.root, "status", "--porcelain"), before)
+                self.assertEqual(git(self.root, "show-ref"), refs)
+                self.assertEqual(worktrees(self.root), registered)
+                self.assertFalse((self.root / "doctor-ran").exists())
+                self.assertFalse(self.run.store.exists())
+
     def test_doctor_remains_read_only_with_deferred_or_settled_guidance(self):
+        name = "path with spaces and 'quotes'"
+        if sys.platform != "win32":
+            name += "\nand a newline"
+        extra = self.root.parent / name
+        git(self.root, "worktree", "add", "-b", "other", str(extra))
+        registered = worktrees(self.root)
+        self.assertEqual(registered["other"], extra)
+        refs = git(self.root, "show-ref")
         guide, template, inventory = self.seed_guidance_project()
         service = guide.parent.parent
         (service / "cli.py").write_text("def list_rows(client):\n    return client.read_rows()\n")
@@ -619,6 +691,8 @@ class Repo(unittest.TestCase):
                 self.assertEqual(git(self.root, "status", "--porcelain=v1"), before_status)
                 self.assertFalse((self.root / "check-ran").exists())
                 self.assertFalse(self.run.store.exists())
+                self.assertEqual(worktrees(self.root), registered)
+                self.assertEqual(git(self.root, "show-ref"), refs)
                 if previous_results is not None:
                     self.assertEqual(results, previous_results)
                 previous_results = results
@@ -664,6 +738,81 @@ class Repo(unittest.TestCase):
         self.assertEqual(resumed.pick()["scorecard"], card)
         self.assertNotIn("scorecard", self.run.begin(opts("--plan", "--until-blocked")))
         self.assertEqual(sorted(resumed.scorecard.root.glob("*/*.json")), event_files)
+
+    def test_failed_retry_replaces_saved_passing_evidence(self):
+        script = (
+            "from pathlib import Path; "
+            "value = Path('input').read_text(); print(value); raise SystemExit(value != 'pass')"
+        )
+        command = [sys.executable, "-c", script]
+        self.cfg["checks"] = [command]
+        started = self.run.begin(opts("XX-01"))
+        path = Path(started["workspace"]["path"])
+        (path / "input").write_text("pass")
+        self.assertTrue(self.run.check()["passed"])
+        (path / "input").write_text("Synthetic raw check log")
+        self.assertFalse(self.run.check()["passed"])
+        with self.assertRaisesRegex(ValueError, "Verify the current changes first"):
+            self.run.finish("Reviewed", False, False)
+        self.run.conclude("Synthetic failed check")
+
+        record = self.run.store / "runs" / (started["run"] + ".json")
+        content = record.read_text()
+        outcome, = json.loads(content)["outcomes"]
+        self.assertNotIn("fingerprint", outcome)
+        self.assertNotIn("Synthetic raw check log", content)
+        self.assertFalse(outcome["verification_passed"])
+        self.assertEqual(outcome["results"], [{"command": command, "returncode": 1}])
+        control = self.root.parent / "empty.json"
+        control.write_text('{"outcomes": []}')
+        compared = self.cli("compare-attempts", "--control", str(control), "--candidate", str(record))
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        evidence, = json.loads(compared.stdout)["tickets"]["XX-01"]["candidate"]["evidence"]
+        self.assertIs(evidence["functional_check"], False)
+
+    def test_interrupted_and_unavailable_retries_require_fresh_verification(self):
+        self.cfg["checks"].append([sys.executable, "-c", "assert True"])
+        started = self.run.begin(opts("XX-01"))
+        path = Path(started["workspace"]["path"])
+        (path / "input").write_text("First revision")
+        self.assertTrue(self.run.check()["passed"])
+        old = self.run.data["active"]["fingerprint"]
+        (path / "input").write_text("New revision")
+        record = self.run.store / "runs" / (started["run"] + ".json")
+        actual_run = subprocess.run
+
+        def command_runner(error):
+            def run_command(args, **kwargs):
+                if args == self.cfg["checks"][1]:
+                    raise error
+                return actual_run(args, **kwargs)
+            return run_command
+
+        with patch("engine.workspace.subprocess.run", side_effect=command_runner(KeyboardInterrupt())), \
+                self.assertRaises(KeyboardInterrupt):
+            self.run.check()
+        active = json.loads(record.read_text())["active"]
+        for field in ("fingerprint", "results", "verification_passed"):
+            self.assertNotIn(field, active)
+        with patch("engine.workspace.subprocess.run", side_effect=command_runner(FileNotFoundError("Synthetic launch failure"))):
+            self.assertFalse(self.run.check()["passed"])
+        content = record.read_text()
+        active = json.loads(content)["active"]
+        self.assertFalse(active["verification_passed"])
+        self.assertEqual([check["returncode"] for check in active["results"]], [0, None])
+        self.assertNotIn("Synthetic launch failure", content)
+        self.assertNotIn("fingerprint", active)
+        with self.assertRaisesRegex(ValueError, "Verify the current changes first"):
+            self.run.finish("Reviewed", False, False)
+
+        self.assertTrue(self.run.check()["passed"])
+        outcome = self.run.finish("Reviewed", False, False)
+        self.assertNotEqual(outcome["fingerprint"], old)
+        self.assertTrue(outcome["verification_passed"])
+        self.assertEqual([check["returncode"] for check in outcome["results"]], [0, 0])
+        card = self.run.pick()["scorecard"]
+        self.assertEqual(card["first_verification"], {"passed": 1, "checked": 1})
+        self.assertEqual(card["verification_retries"], 3)
 
     def test_scorecard_keeps_interrupted_attempt_when_a_new_run_resumes(self):
         times = [100, 105, 110, 120, 130, 140]
@@ -812,7 +961,7 @@ class Repo(unittest.TestCase):
         self.assertNotIn(b"Synthetic instructions", started.stdout)
         run = first["run"]
         self.assertNotIn(b"Synthetic instructions", self.cli("status", run).stdout)
-        self.assertEqual(json.loads(self.cli("task", run).stdout)["instructions"], text)
+        self.assertEqual(json.loads(self.cli("task", run).stdout), {"instructions": text})
         task_file, = (self.run.store / "tasks").iterdir()
         self.assertEqual(stat.S_IMODE(task_file.stat().st_mode), 0o600)
 
@@ -874,6 +1023,8 @@ class Repo(unittest.TestCase):
             opts("XX-01", "XX-02", "--stacked", "--ready")
 
     def test_ready_publication_survives_reload_and_confirms_remote_state(self):
+        backlog = self.root / "docs/backlog.md"
+        backlog.write_text(BACKLOG.replace("First change", "First change fixes #900"))
         remote = self.root.parent / "ready.git"
         git(self.root, "init", "--bare", str(remote))
         git(self.root, "remote", "add", "origin", str(remote))
@@ -912,6 +1063,8 @@ class Repo(unittest.TestCase):
             self.assertEqual(git(remote, "branch", "--list", branch), "")
             result = runner.finish("Reviewed", False, False, ready=True)
             self.assertEqual(result["url"], pulls[0]["html_url"])
+            self.assertEqual(git(remote, "log", "-1", "--format=%B", result["sha"]), "Implement XX-01")
+            self.assertNotRegex(pulls[0]["body"], r"#900|Closes|Refs")
             self.assertEqual(len(pulls), 1)
             self.assertFalse(path.exists())
             card = runner.pick()["scorecard"]
@@ -988,6 +1141,17 @@ class Repo(unittest.TestCase):
                     self.assertEqual(git(remote, "rev-parse", branch), original["sha"])
                     self.assertEqual(path.exists(), draft)
 
+                    record = runner.store / (branch.split("/")[1] + ".json")
+                    published_record = record.read_bytes()
+                    replacement = {**pr, "number": 999, "html_url": "https://example.org/pull/999"}
+                    pulls[-1] = replacement
+                    with self.assertRaisesRegex(ValueError, "Different PR now owns ticket"):
+                        runner.begin(opts(ticket, "--revise", flag))
+                    self.assertEqual(record.read_bytes(), published_record)
+                    self.assertEqual(git(remote, "rev-parse", branch), original["sha"])
+                    self.assertEqual(path.exists(), draft)
+                    pulls[-1] = pr
+
                     revised = runner.begin(opts(ticket, "--revise", flag))["workspace"]
                     self.assertEqual(revised["path"], str(path))
                     self.assertEqual(revised["start"], original["sha"])
@@ -997,6 +1161,10 @@ class Repo(unittest.TestCase):
                     url = pr["html_url"]
                     pr["html_url"] = "https://example.org/pull/999"
                     prior_writes = writes.copy()
+                    pinned_record = record.read_bytes()
+                    with self.assertRaisesRegex(ValueError, "Different PR now owns ticket"):
+                        Run(self.root, cfg).begin(opts(ticket, "--revise", flag))
+                    self.assertEqual(record.read_bytes(), pinned_record)
                     with self.assertRaisesRegex(ValueError, "Different PR now owns ticket"):
                         runner.finish("Revised evidence", draft, False, ready=not draft)
                     self.assertEqual(git(remote, "rev-parse", branch), original["sha"])
@@ -1018,6 +1186,62 @@ class Repo(unittest.TestCase):
             self.run.begin(opts("XX-01", "--revise"))
         self.assertFalse(self.run.store.exists())
 
+    def test_publication_refuses_tree_changes_and_preserves_local_work(self):
+        remote = self.root.parent / "delivery.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "allow_ready_prs": True, "repository": "demo/example"}
+        runner = Run(self.root, cfg)
+        with patch.object(GitHub, "check_repository"), \
+                patch.object(GitHub, "lookup", return_value=None) as lookup, \
+                patch.object(GitHub, "publish") as publish, \
+                patch("engine.workspace.cleanup") as cleanup:
+            started = runner.begin(opts("XX-01", "--ready"))
+            task = started["workspace"]
+            path = Path(task["path"])
+            change = path / "change"
+
+            def stage(contents):
+                change.write_text(contents)
+                git(path, "add", "change")
+
+            stage("Verified contents")
+            change.write_text("Unstaged contents")
+            with self.assertRaisesRegex(ValueError, "Inspect unstaged"):
+                runner.check()
+            stage("Verified contents")
+            self.assertTrue(runner.check()["passed"])
+            runner = Run(self.root, cfg)
+            runner.load(started["run"])
+
+            def refresh_lookup(branch, *, draft):
+                stage("Newly staged contents")
+
+            lookup.side_effect = refresh_lookup
+            with self.assertRaisesRegex(ValueError, "Staged tree differs from verification"):
+                runner.finish("Reviewed", False, False, ready=True)
+            self.assertEqual(git(path, "rev-parse", "HEAD"), task["start"])
+            self.assertEqual(git(path, "show", ":change"), "Newly staged contents")
+            self.assertEqual(git(remote, "branch", "--list", task["branch"]), "")
+
+            stage("Verified contents")
+            lookup.side_effect = None
+
+            def commit_with_changed_tree(root, *args, **kwargs):
+                if args[0] == "commit":
+                    stage("Different commit contents")
+                return git(root, *args, **kwargs)
+
+            with patch("engine.workspace.git", side_effect=commit_with_changed_tree), \
+                    self.assertRaisesRegex(ValueError, "Commit tree differs from verification"):
+                runner.finish("Reviewed", False, False, ready=True)
+            self.assertNotEqual(git(path, "rev-parse", "HEAD"), task["start"])
+            self.assertEqual(git(path, "show", "HEAD:change"), "Different commit contents")
+            self.assertEqual(git(remote, "branch", "--list", task["branch"]), "")
+            publish.assert_not_called()
+            cleanup.assert_not_called()
+
     def test_direct_task_draft_uses_delivery_without_closing_reference(self):
         remote = self.root.parent / "direct.git"
         git(self.root, "init", "--bare", str(remote))
@@ -1027,8 +1251,8 @@ class Repo(unittest.TestCase):
                 patch.object(GitHub, "publish", return_value="https://example.org/pull/1") as publish, \
                 patch("engine.workspace.cleanup", return_value="Dry-run cleanup"):
             runner = Run(self.root, self.no_backlog(drafts=True))
-            first = runner.begin_item(opts("--item-stdin", "--draft"), "Private text: --draft #42",
-                                      "Private tracker reference")
+            first = runner.begin(opts("--item-stdin", "--draft"), "Private text: --draft #42",
+                                 reference="Private tracker reference")
             path = Path(first["workspace"]["path"])
             (path / "change").write_text("hello")
             git(path, "add", "change")
@@ -1038,6 +1262,7 @@ class Repo(unittest.TestCase):
             outcome = runner.finish("Reviewed", True, False)
         self.assertEqual(git(remote, "rev-parse", first["workspace"]["branch"]), outcome["sha"])
         self.assertEqual(publish.call_args.args[2], "Direct task")
+        self.assertEqual(git(remote, "log", "-1", "--format=%B", outcome["sha"]), "Direct task")
         body = publish.call_args.args[3]
         self.assertIn("Reviewed", body)
         self.assertNotRegex(body, r"Private text|Private tracker reference|Private supporting material|#42|Closes|Refs")
@@ -1176,7 +1401,7 @@ class Repo(unittest.TestCase):
         git(self.root, "remote", "add", "origin", str(remote))
         git(self.root, "push", "origin", "main")
         cfg = {**self.cfg, "provider": "jira", "jira": JIRA, "backlog": "", "allow_drafts": True}
-        issue = jira_issue("DEMO-1")
+        issue = jira_issue("DEMO-1", summary="Synthetic Jira issue fixes #900")
         url = "https://example.org/pull/1"
         with patch.object(Jira, "api", side_effect=jira_api(issues={"DEMO-1": issue})), \
                 patch.object(GitHub, "check_repository"), patch.object(GitHub, "lookup") as lookup, \
@@ -1193,6 +1418,7 @@ class Repo(unittest.TestCase):
             self.assertIn("[DEMO-1](https://example.atlassian.net/browse/DEMO-1)",
                           publish.call_args.args[3])
             self.assertEqual(publish.call_args.args[2], "DEMO-1")
+            self.assertEqual(git(remote, "log", "-1", "--format=%B", published["sha"]), "Implement DEMO-1")
             self.assertNotRegex(publish.call_args.args[3], "Closes|Refs|Synthetic Jira issue")
             lookup.return_value = {"head": {"sha": published["sha"]}, "html_url": url}
             revised = runner.begin(opts("DEMO-1", "--revise", "--draft"))
@@ -1205,6 +1431,7 @@ class Repo(unittest.TestCase):
                 runner.finish("Revised", True, False)
             lookup.return_value["html_url"] = url
             successor = runner.finish("Revised", True, False)
+            self.assertEqual(publish.call_args.kwargs["expected_pr"], url)
             self.assertEqual(git(remote, "rev-parse", first["workspace"]["branch"]), successor["sha"])
 
     def test_local_batch(self):
@@ -1425,6 +1652,134 @@ class Repo(unittest.TestCase):
         self.assertEqual([task["key"] for task in state["outcomes"]], ["ITEM-1", "SECOND"])
         self.assertEqual(read_config(self.root), cfg)
 
+    def test_selected_batch_removal_requires_confirmation_and_preserves_work(self):
+        accepted = {"id": "ACCEPTED", "title": "Prior work", "instructions": "Synthetic prior", "after": []}
+        first = {"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []}
+        second = {"id": "SECOND", "title": "Independent", "instructions": "Synthetic second", "after": ["ACCEPTED"]}
+        dependent = {"id": "DEPENDENT", "title": "Dependent", "instructions": "Synthetic dependent", "after": ["FIRST"]}
+
+        def payload(*items):
+            return json.dumps(items).encode()
+
+        started = json.loads(self.cli("batch", input=payload(accepted, first, second, dependent)).stdout)
+        run = started["run"]
+        evidence = self.root.parent / "evidence.md"
+        evidence.write_text("Reviewed")
+        finish = ("finish", run, "--reviewed", str(evidence))
+        revise = ("batch", "--resume", run)
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli(*finish).returncode, 0)
+        active = json.loads(self.cli("next", run).stdout)["workspace"]
+        self.assertEqual(active["key"], "FIRST")
+        path = Path(active["path"])
+        (path / "change").write_text("Preserve this edit")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        batch_file = self.run.store / "batches" / (run + ".json")
+        reviewed_before = batch_file.read_bytes()
+        status_before = self.cli("status", run).stdout
+        refs_before = git(self.root, "show-ref")
+
+        preview = json.loads(self.cli(*revise, "--plan", input=payload(second)).stdout)
+        self.assertTrue(preview["active_changed"])
+        self.assertEqual(preview["changes"]["FIRST"], ["selected"])
+        self.assertEqual(preview["order"], ["SECOND"])
+        blocked = self.cli(*revise, input=payload(second))
+        self.assertEqual(blocked.returncode, 2, blocked.stderr)
+        self.assertIn(b"Review and accept the changed active item", blocked.stderr)
+        self.assertEqual(batch_file.read_bytes(), reviewed_before)
+        self.assertEqual(self.cli("status", run).stdout, status_before)
+        self.assertEqual(git(self.root, "show-ref"), refs_before)
+
+        applied = self.cli(*revise, "--accept-active-changes", input=payload(second))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        for command in (finish, ("verify", run)):
+            blocked = self.cli(*command)
+            self.assertEqual(blocked.returncode, 2, blocked.stderr)
+            self.assertIn(b"FIRST was removed", blocked.stderr)
+            self.assertIn(b"Use skip to continue", blocked.stderr)
+        restored = self.cli(*revise, "--accept-active-changes", input=payload(first, second, dependent))
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertIn(b"Verify the current selected item", self.cli(*finish).stderr)
+
+        applied = self.cli(*revise, "--accept-active-changes", input=payload(second, dependent))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        skipped = self.cli("skip", run, "--reason", "Removed from reviewed list")
+        self.assertEqual(skipped.returncode, 0, skipped.stderr)
+        self.assertEqual((path / "change").read_text(), "Preserve this edit")
+        self.assertEqual(json.loads(self.cli("next", run).stdout)["ticket"]["key"], "SECOND")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli(*finish).returncode, 0)
+        completed = json.loads(self.cli("next", run).stdout)
+        self.assertEqual(completed["skipped"]["DEPENDENT"], "needs FIRST")
+        self.assertEqual([(item["key"], item["phase"]) for item in completed["outcomes"]],
+                         [("ACCEPTED", "local"), ("FIRST", "skipped"), ("SECOND", "local")])
+
+    def batch_removal_fixture(self):
+        first = {"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []}
+        second = {"id": "SECOND", "title": "Second", "instructions": "Synthetic second", "after": []}
+        selected = json.dumps([first, second]).encode()
+        remaining = json.dumps([second]).encode()
+        started = self.cli("batch", input=selected)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        run = json.loads(started.stdout)["run"]
+        self.run.load(run)
+        return run, selected, remaining
+
+    def test_selected_batch_restoring_legacy_omission_requires_verification(self):
+        run, selected, _ = self.batch_removal_fixture()
+        self.assertTrue(self.run.check()["passed"])
+        source = self.run.selected_batch()
+        entries = source.entries()
+        # Older versions persisted the omission while retaining the active verification.
+        entries["FIRST"]["selected"] = False
+        source.path.write_text(json.dumps(entries), encoding="utf-8")
+
+        restored = self.cli("batch", "--resume", run, "--accept-active-changes", input=selected)
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        with self.assertRaisesRegex(ValueError, "Verify the current selected item"):
+            self.run.finish("Reviewed", False, False)
+        self.assertTrue(self.run.check()["passed"])
+        self.assertEqual(self.run.finish("Reviewed", False, False)["phase"], "local")
+
+    def test_selected_batch_removal_supersedes_verification_even_after_restoration(self):
+        run, selected, remaining = self.batch_removal_fixture()
+        verify = workspace.verify
+
+        def revise_during_verification(*args):
+            for payload in (remaining, selected):
+                revised = self.cli("batch", "--resume", run, "--accept-active-changes", input=payload)
+                self.assertEqual(revised.returncode, 0, revised.stderr)
+            return verify(*args)
+
+        paused_verify = patch.object(workspace, "verify", side_effect=revise_during_verification)
+        with paused_verify, self.assertRaisesRegex(ValueError, "Verification was superseded"):
+            self.run.check()
+        with self.assertRaisesRegex(ValueError, "Verify the current selected item"):
+            self.run.finish("Reviewed", False, False)
+        self.assertTrue(self.run.check()["passed"])
+        self.assertEqual(self.run.finish("Reviewed", False, False)["phase"], "local")
+
+    def test_selected_batch_cannot_be_removed_during_finish(self):
+        run, _, remaining = self.batch_removal_fixture()
+        self.assertTrue(self.run.check()["passed"])
+        read_revision = batch.SelectedBatch.revision
+
+        def read_then_attempt_removal(source, key):
+            revision = read_revision(source, key)
+            blocked = self.cli("batch", "--resume", run, "--accept-active-changes", input=remaining)
+            self.assertEqual(blocked.returncode, 2, blocked.stderr)
+            self.assertIn(b"Cannot lock", blocked.stderr)
+            self.assertTrue(source.entries()["FIRST"]["selected"])
+            return revision
+
+        with patch.object(batch.SelectedBatch, "revision", autospec=True,
+                          side_effect=read_then_attempt_removal):
+            self.assertEqual(self.run.finish("Reviewed", False, False)["phase"], "local")
+        revised = self.cli("batch", "--resume", run, input=remaining)
+        self.assertEqual(revised.returncode, 0, revised.stderr)
+        state = json.loads(self.cli("status", run).stdout)
+        self.assertEqual([(item["key"], item["phase"]) for item in state["outcomes"]], [("FIRST", "local")])
+
     def test_selected_batch_partial_completion_keeps_dependency_blocked(self):
         items = [{"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []},
                  {"id": "SECOND", "title": "Second", "instructions": "Synthetic second", "after": ["FIRST"]}]
@@ -1462,6 +1817,48 @@ class Repo(unittest.TestCase):
         result = json.loads(self.cli("next", run).stdout)
         self.assertTrue(result["complete"])
         self.assertEqual(result["skipped"]["THIRD"], "needs SECOND")
+
+    def test_fully_blocked_selected_batch_returns_a_resumable_run_id(self):
+        first = {"id": "FIRST", "title": "First fixture", "instructions": "Synthetic first", "after": []}
+        second = {"id": "SECOND", "title": "Second fixture", "instructions": "Synthetic second",
+                  "after": ["FIRST"]}
+        incomplete = json.dumps([second]).encode()
+        planned = self.cli("batch", "--plan", input=incomplete)
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        preview = json.loads(planned.stdout)
+        self.assertIsNone(preview["run"])
+        self.assertEqual(preview["skipped"]["SECOND"], "needs FIRST")
+        self.assertFalse(self.run.store.exists())
+        self.assertEqual(set(worktrees(self.root)), {"main"})
+
+        started = self.cli("batch", input=incomplete)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        blocked = json.loads(started.stdout)
+        run = blocked["run"]
+        self.assertRegex(run, r"^[0-9a-f]{32}$")
+        self.assertTrue(blocked["complete"])
+        self.assertEqual(blocked["eligible"], [])
+        self.assertEqual(blocked["outcomes"], [])
+        self.assertEqual(blocked["skipped"]["SECOND"], "needs FIRST")
+        self.assertEqual(blocked["scorecard"]["started"], 0)
+        self.assertEqual(set(worktrees(self.root)), {"main"})
+
+        result = self.cli("status", run)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = json.loads(result.stdout)
+        self.assertEqual(status["id"], run)
+        self.assertEqual(status["attempted"], [])
+        self.assertIsNone(status["active"])
+        revised = self.cli("batch", "--resume", run, input=json.dumps([first, second]).encode())
+        self.assertEqual(revised.returncode, 0, revised.stderr)
+        self.assertEqual(json.loads(revised.stdout)["next"], "FIRST")
+        self.assertEqual(set(worktrees(self.root)), {"main"})
+        following = self.cli("next", run)
+        self.assertEqual(following.returncode, 0, following.stderr)
+        item = json.loads(following.stdout)
+        self.assertEqual(item["run"], run)
+        self.assertEqual(item["ticket"]["key"], "FIRST")
+        self.assertTrue(Path(item["workspace"]["path"]).is_dir())
 
     def test_selected_batch_preview_checks_dependencies_and_identity(self):
         first = {"id": "FIRST", "title": "First fixture", "instructions": "Synthetic first", "after": []}
@@ -1526,8 +1923,10 @@ class Repo(unittest.TestCase):
         self.assertEqual(started.returncode, 0, started.stderr)
         first = json.loads(started.stdout)
         self.assertFalse(first["draft"])
-        self.assertNotIn(item["reference"].encode(), started.stdout)
-        self.assertNotIn(item["reference"].encode(), self.cli("status", first["run"]).stdout)
+        status = self.cli("status", first["run"])
+        for field in ("instructions", "reference"):
+            self.assertNotIn(item[field].encode(), started.stdout)
+            self.assertNotIn(item[field].encode(), status.stdout)
         task = json.loads(self.cli("task", first["run"]).stdout)
         self.assertEqual(task, {"instructions": item["instructions"], "reference": item["reference"]})
         self.assertEqual(read_config(self.root), cfg)
@@ -1570,6 +1969,148 @@ class Repo(unittest.TestCase):
         self.assertNotIn(b"private malformed source", invalid.stderr)
         self.assertFalse(self.run.store.exists())
 
+    def test_resume_requires_original_github_issue_and_repository(self):
+        remote = self.root.parent / "queue.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "provider": "github", "repository": "demo/example"}
+        number = 11
+
+        def snapshot():
+            tickets = Markdown(self.root, self.cfg).snapshot()
+            tickets["XX-01"].number = number
+            return tickets
+
+        with patch.object(GitHub, "snapshot", side_effect=snapshot):
+            original = Run(self.root, cfg)
+            started = original.begin(opts("#11"))
+            path = Path(started["workspace"]["path"])
+            (path / "change").write_text("Keep the original edit")
+            material = Path(original.context(temporary=True)["path"])
+            (material / "copy").write_text("Synthetic reference")
+            record = original.store / "xx-01.json"
+            before = record.read_bytes()
+            number = 22
+            with self.assertRaisesRegex(ValueError, "Recorded ticket identity differs"):
+                Run(self.root, cfg).begin(opts("#22", "--resume"))
+            number = 11
+            with self.assertRaisesRegex(ValueError, "Recorded ticket source differs"):
+                Run(self.root, {**cfg, "repository": "demo/other"}).begin(opts("#11", "--resume"))
+            with self.assertRaisesRegex(ValueError, "Recorded ticket source differs"):
+                Run(self.root, self.cfg).begin(opts("XX-01", "--resume"))
+            owner = original.store / "runs" / (started["run"] + ".json")
+            saved = owner.read_bytes()
+            owner.unlink()
+            with self.assertRaisesRegex(ValueError, "Cannot establish.*Inspect retained branch aw/xx-01"):
+                Run(self.root, cfg).begin(opts("#11", "--resume"))
+            owner.write_bytes(saved)
+            self.assertEqual(record.read_bytes(), before)
+            self.assertEqual((path / "change").read_text(), "Keep the original edit")
+            self.assertEqual((material / "copy").read_text(), "Synthetic reference")
+            self.assertEqual(original.context()["run"], started["run"])
+
+            resumed = Run(self.root, {**cfg, "repository": "Demo/Example"}).begin(opts("#11", "--resume"))
+            self.assertEqual(resumed["workspace"]["path"], str(path))
+            self.assertEqual(resumed["workspace"]["number"], 11)
+            self.assertEqual((path / "change").read_text(), "Keep the original edit")
+            self.assertFalse(material.exists())
+
+    def test_resume_requires_original_jira_site(self):
+        cfg = {**self.cfg, "provider": "jira", "jira": JIRA, "backlog": ""}
+        issue = jira_issue("DEMO-1")
+        with patch.object(Jira, "api", side_effect=jira_api(issues={"DEMO-1": issue})):
+            original = Run(self.root, cfg)
+            started = original.begin(opts("DEMO-1"))
+            path = Path(started["workspace"]["path"])
+            (path / "change").write_text("Keep the original edit")
+            changed = {**cfg, "jira": {**JIRA, "site": "https://other.atlassian.net"}}
+            with self.assertRaisesRegex(ValueError, "Recorded ticket source differs"):
+                Run(self.root, changed).begin(opts("DEMO-1", "--resume"))
+        self.assertEqual(original.context()["run"], started["run"])
+        self.assertEqual((path / "change").read_text(), "Keep the original edit")
+
+    def test_resumed_worktree_rejects_an_outdated_verification_result(self):
+        started = self.run.begin(opts("XX-01"))
+        task = started["workspace"]
+        path = Path(task["path"])
+        (path / "change").write_text("Preserve this edit")
+        entered, release = Event(), Event()
+        verify = workspace.verify
+
+        def paused_verify(*args):
+            entered.set()
+            if not release.wait(20):
+                raise RuntimeError("Verification was not released")
+            return verify(*args)
+
+        with patch.object(workspace, "verify", side_effect=paused_verify), ThreadPoolExecutor(1) as pool:
+            future = pool.submit(self.run.check)
+            try:
+                self.assertTrue(entered.wait(20))
+                successor = self.cli("start", "XX-01", "--resume")
+                self.assertEqual(successor.returncode, 0, successor.stderr)
+                new_run = json.loads(successor.stdout)["run"]
+            finally:
+                release.set()
+            with self.assertRaisesRegex(ValueError, "A newer run has taken over"):
+                future.result(timeout=20)
+
+        prior_status = json.loads(self.cli("status", started["run"]).stdout)
+        self.assertEqual(prior_status["active"]["phase"], "working")
+        current = self.cli("context", new_run)
+        self.assertEqual(current.returncode, 0, current.stderr)
+        self.assertEqual(json.loads(current.stdout)["workspace"]["phase"], "working")
+        self.assertEqual((path / "change").read_text(), "Preserve this edit")
+        verified = self.cli("verify", new_run)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_resume_cannot_take_ownership_during_delivery(self):
+        remote = self.root.parent / "delivery.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "allow_drafts": True, "repository": "demo/example"}
+        runner = Run(self.root, cfg)
+        entered, release = Event(), Event()
+
+        def paused_lookup(branch, *, draft):
+            entered.set()
+            if not release.wait(20):
+                raise RuntimeError("Delivery was not released")
+            raise ValueError("Synthetic interrupted lookup")
+
+        with patch.object(GitHub, "check_repository"), \
+                patch.object(GitHub, "lookup", side_effect=paused_lookup), \
+                patch.object(GitHub, "publish") as publish, \
+                patch.object(workspace, "cleanup") as cleanup, ThreadPoolExecutor(1) as pool:
+            started = runner.begin(opts("XX-01", "--draft"))
+            task = started["workspace"]
+            path = Path(task["path"])
+            (path / "change").write_text("Preserve this staged edit")
+            git(path, "add", "change")
+            self.assertTrue(runner.check()["passed"])
+            future = pool.submit(runner.finish, "Reviewed", True, False)
+            try:
+                self.assertTrue(entered.wait(20))
+                blocked = self.cli("start", "XX-01", "--resume")
+                self.assertEqual(blocked.returncode, 2, blocked.stderr)
+                self.assertIn(b"another operation may be in progress", blocked.stderr)
+                independent = self.cli("start", "XX-04")
+                self.assertEqual(independent.returncode, 0, independent.stderr)
+            finally:
+                release.set()
+            with self.assertRaisesRegex(ValueError, "Synthetic interrupted lookup"):
+                future.result(timeout=20)
+            successor = self.cli("start", "XX-01", "--resume")
+            self.assertEqual(successor.returncode, 0, successor.stderr)
+            with self.assertRaisesRegex(ValueError, "A newer run has taken over"):
+                runner.finish("Reviewed", True, False)
+            self.assertEqual(git(path, "show", ":change"), "Preserve this staged edit")
+            self.assertEqual(git(remote, "branch", "--list", task["branch"]), "")
+            publish.assert_not_called()
+            cleanup.assert_not_called()
+
     def test_failure_and_resume(self):
         self.cfg["checks"] = [[sys.executable, "-c", "exit(1)"]]
         first = self.run.begin(opts())
@@ -1582,7 +2123,7 @@ class Repo(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run.check()
 
-    def publish(self, ignored=False):
+    def publish(self, ignored=False, *, partial=False):
         remote = self.root.parent / "fake.git"
         git(self.root, "init", "--bare", str(remote))
         git(self.root, "remote", "add", "origin", str(remote))
@@ -1595,12 +2136,13 @@ class Repo(unittest.TestCase):
             def snapshot(self):
                 tickets = local.snapshot()
                 tickets["XX-01"].number = 15
+                tickets["XX-01"].title = "Synthetic change fixes #900"
                 return tickets
 
             def lookup(self, branch, *, draft=True):
                 return self.pr
 
-            def publish(self, branch, sha, title, body, *, draft=True):
+            def publish(self, branch, sha, title, body, *, draft=True, expected_pr=None):
                 self.pr = {"head": {"sha": sha}, "html_url": "url", "body": body}
                 return "url"
         fake = Fake()
@@ -1612,9 +2154,12 @@ class Repo(unittest.TestCase):
         if ignored:
             (path / "ignored").write_text("preserve")
         self.assertTrue(runner.check()["passed"])
-        outcome = runner.finish("Reviewed", True, False)
-        self.assertIn("Closes #15", fake.pr["body"])
+        outcome = runner.finish("Reviewed", True, partial)
+        self.assertEqual(re.findall(r"(?:Closes|Refs) #\d+", fake.pr["body"]),
+                         ["Refs #15" if partial else "Closes #15"])
+        self.assertNotIn("#900", fake.pr["body"])
         self.assertEqual(git(remote, "rev-parse", "aw/xx-01"), outcome["sha"])
+        self.assertEqual(git(remote, "log", "-1", "--format=%B", outcome["sha"]), "Implement #15")
         self.assertEqual(path.exists(), ignored)
         self.assertEqual("aw/xx-01" in worktrees(self.root), ignored)
         self.assertIn("aw/xx-01", branches(self.root))
@@ -1622,6 +2167,137 @@ class Repo(unittest.TestCase):
         self.assertEqual(facts["basis"]["head"], outcome["sha"])
         self.assertEqual(facts["pull_request"], fake.pr["html_url"])
         self.assertEqual(facts["commit_count"], 1)
+
+    def test_stack_rechecks_published_parent_identity_and_external_prerequisites(self):
+        remote = self.root.parent / "stack.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "provider": "github", "backlog": "", "allow_drafts": True,
+               "repository": "demo/example"}
+        runner = Run(self.root, cfg)
+        parent = issue(1)
+        child = issue(2, body="Depends on: XX-01")
+        external = issue(3)
+        issues = [parent, child, external]
+        drafts = []
+
+        def pages(endpoint):
+            if endpoint.startswith("/issues?"):
+                return issues
+            return [*drafts, pull(3, merged=True)]
+
+        def api(adapter, endpoint="", *args):
+            if not endpoint:
+                return json.dumps({"full_name": cfg["repository"], "default_branch": "main"})
+            self.assertEqual(endpoint, "/pulls")
+            fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+            branch = fields["head"]
+            self.assertNotIn(branch, [draft["head"]["ref"] for draft in drafts])
+            drafts.append({"number": len(drafts) + 10, "html_url": f"https://example.org/pull/{branch}",
+                           "state": "open", "draft": True, "merged_at": None, "base": {"ref": fields["base"]},
+                           "head": {"ref": branch, "sha": git(remote, "rev-parse", branch),
+                                    "repo": {"full_name": cfg["repository"]}}, "body": fields["body"]})
+            return "{}"
+
+        with patch.object(GitHub, "api", api), patch.object(GitHub, "pages", side_effect=pages):
+            started = runner.begin(opts("#1", "#2", "--stacked", "--draft"))
+            path = Path(started["workspace"]["path"])
+            (path / "parent").write_text("Parent change")
+            git(path, "add", "parent")
+            self.assertTrue(runner.check()["passed"])
+            published = runner.finish("Parent reviewed", True, False)
+
+            parent["body"] = "Depends on: #3"
+            with self.assertRaisesRegex(ValueError, "Stack parent XX-01 needs completed prerequisite XX-03"):
+                runner.pick()
+            self.assertNotIn("aw/xx-02", worktrees(self.root))
+            self.assertIsNone(runner.data["active"])
+            self.assertEqual(len(drafts), 1)
+
+            external["state"] = "closed"
+            renamed = issue(4, title="[XX-01] Replacement issue")
+            issues[0] = renamed
+            with self.assertRaisesRegex(ValueError, "Stack parent XX-01 is missing or its ticket identity changed"):
+                runner.pick()
+            issues.remove(renamed)
+            child["body"] = ""
+            with self.assertRaisesRegex(ValueError, "Stack parent XX-01 is missing or its ticket identity changed"):
+                runner.pick()
+            issues.insert(0, parent)
+            child["body"] = "Depends on: XX-01"
+
+            child_work = runner.pick()["workspace"]
+            path = Path(child_work["path"])
+            (path / "child").write_text("Preserve this change")
+            git(path, "add", "child")
+            self.assertTrue(runner.check()["passed"])
+            external["state"] = "open"
+            with self.assertRaisesRegex(ValueError, "Stack parent XX-01 needs completed prerequisite XX-03"):
+                runner.finish("Child reviewed", True, False)
+            self.assertEqual(git(path, "rev-parse", "HEAD"), published["sha"])
+            self.assertEqual(git(path, "show", ":child"), "Preserve this change")
+            self.assertEqual(git(remote, "branch", "--list", "aw/xx-02"), "")
+            self.assertEqual(len(drafts), 1)
+
+            external["state"] = "closed"
+            finished = runner.finish("Child reviewed", True, False)
+            self.assertEqual(git(remote, "rev-parse", finished["sha"] + "^"), published["sha"])
+            self.assertEqual([draft["head"]["ref"] for draft in drafts], ["aw/xx-01", "aw/xx-02"])
+            self.assertEqual(drafts[0]["html_url"], published["url"])
+
+    def test_github_branch_collision_blocks_plans_work_and_stack_before_pr_matching(self):
+        remote = self.root.parent / "queue.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "provider": "github", "backlog": "", "repository": "demo/example",
+               "allow_drafts": True}
+        runner = Run(self.root, cfg)
+        issues = [issue(1, title="Unkeyed ticket", state="closed"),
+                  issue(2, title="[ISSUE-1] Keyed ticket", state="closed"),
+                  issue(3, body="Depends on: #1, #2")]
+        merged = {**pull(1, True), "body": "",
+                  "head": {"ref": "aw/issue-1", "repo": {"full_name": cfg["repository"]}}}
+
+        def pages(endpoint):
+            return issues if endpoint.startswith("/issues?") else [merged]
+
+        with patch.object(GitHub, "check_repository"), patch.object(GitHub, "pages", side_effect=pages), \
+                patch("engine.queue.matches_pull") as match, patch.object(GitHub, "publish") as publish:
+            for flags in (("#3", "--plan"), ("#3",), ("#1", "#2", "--stacked", "--plan"),
+                          ("#1", "#2", "--stacked", "--draft")):
+                with self.subTest(flags=flags), self.assertRaisesRegex(
+                    ValueError, r"Branch collision for aw/issue-1: #1 and ISSUE-1"
+                ):
+                    runner.begin(opts(*flags))
+            match.assert_not_called()
+            publish.assert_not_called()
+        self.assertFalse(runner.store.exists())
+        self.assertEqual(set(worktrees(self.root)), {"main"})
+        self.assertEqual(git(remote, "branch", "--list", "aw/*"), "")
+
+    def test_unambiguous_github_branches_still_resolve_in_plans_and_resumes(self):
+        remote = self.root.parent / "queue.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "provider": "github", "backlog": "", "repository": "demo/example"}
+        issues = [issue(1, title="Unkeyed ticket"), issue(2, title="[ISSUE-2] Keyed ticket")]
+
+        def pages(endpoint):
+            return issues if endpoint.startswith("/issues?") else []
+
+        with patch.object(GitHub, "check_repository"), patch.object(GitHub, "pages", side_effect=pages):
+            runner = Run(self.root, cfg)
+            plan = runner.begin(opts("#1", "#2", "--stacked", "--plan"))
+            self.assertEqual([entry["head"] for entry in plan["stack"]], ["aw/issue-1", "aw/issue-2"])
+            for number, key in (("#1", "#1"), ("#2", "ISSUE-2")):
+                original = runner.begin(opts(number))["workspace"]
+                resumed = runner.begin(opts(key, "--resume"))["workspace"]
+                self.assertEqual(original["key"], key)
+                self.assertEqual(resumed["branch"], original["branch"])
+                self.assertEqual(resumed["path"], original["path"])
 
     def test_stacked_drafts_are_incremental_and_interrupted_publication_is_idempotent(self):
         (self.root / "docs/backlog.md").write_text(
@@ -1633,9 +2309,22 @@ class Repo(unittest.TestCase):
         git(self.root, "init", "--bare", str(remote))
         git(self.root, "remote", "add", "origin", str(remote))
         git(self.root, "push", "origin", "main")
-        cfg = {**self.cfg, "allow_drafts": True, "repository": "demo/example"}
-        runner = Run(self.root, cfg)
+        cfg = {**self.cfg, "provider": "github", "allow_drafts": True, "repository": "demo/example"}
         ids = ("XX-01", "XX-02", "XX-03")
+        local = Markdown(self.root, self.cfg)
+
+        def snapshot():
+            tickets = local.snapshot()
+            for number, key in enumerate(ids, start=15):
+                tickets[key].number = number
+                tickets[key].title += " resolves #900"
+            return tickets
+
+        provider = GitHub(self.root, cfg)
+        mock_snapshot = patch.object(provider, "snapshot", side_effect=snapshot)
+        mock_snapshot.start()
+        self.addCleanup(mock_snapshot.stop)
+        runner = Run(self.root, cfg, provider)
         expected_bases = ["main", "aw/xx-01", "aw/xx-02"]
         heads = [f"aw/{key.lower()}" for key in ids]
         plan = runner.begin(opts(*ids, "--stacked", "--plan"))
@@ -1685,7 +2374,7 @@ class Repo(unittest.TestCase):
                 if index == 1:
                     with self.assertRaisesRegex(RuntimeError, "Lost publication response"):
                         runner.finish("Increment verified", True, False)
-                    runner = Run(self.root, cfg)
+                    runner = Run(self.root, cfg, provider)
                     runner.load(run_id)
                     self.assertEqual(len(runner.data["outcomes"]), 1)
                     self.assertEqual(runner.data["active"]["phase"], "committed")
@@ -1694,8 +2383,14 @@ class Repo(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Conflicting"):
                         runner.finish("Increment verified", True, False)
                     pulls[task["branch"]]["base"]["ref"] = expected_bases[index]
-                outcome = runner.finish("Increment verified", True, False)
+                partial = index == len(ids) - 1
+                outcome = runner.finish("Increment verified", True, partial)
                 sha = outcome["sha"]
+                self.assertEqual(git(remote, "log", "-1", "--format=%B", sha), f"Implement #{15 + index}")
+                body = pulls[task["branch"]]["body"]
+                reference = "Refs" if partial else "Closes"
+                self.assertEqual(re.findall(r"(?:Closes|Refs) #\d+", body), [f"{reference} #{15 + index}"])
+                self.assertNotIn("#900", body)
                 self.assertEqual(git(remote, "rev-parse", sha + "^"), base)
                 self.assertEqual(git(remote, "diff", "--name-only", base, sha), key)
                 self.assertEqual(pulls[task["branch"]]["base"]["ref"], expected_bases[index])
@@ -1712,8 +2407,68 @@ class Repo(unittest.TestCase):
     def test_publish(self):
         self.publish()
 
+    def test_publish_partial(self):
+        self.publish(partial=True)
+
     def test_preserve_ignored(self):
         self.publish(True)
+
+    def test_walkthrough_selects_exact_completed_batch_item_ids(self):
+        ids = ("FIRST", "SECOND", "MiXeD/part:3")
+        items = [{"id": ident, "title": f"Fixture {i}", "instructions": f"Private synthetic brief {i}", "after": []}
+                 for i, ident in enumerate(ids)]
+        item = json.loads(self.cli("batch", input=json.dumps(items).encode()).stdout)
+        run = item["run"]
+        base = git(self.root, "rev-parse", "HEAD")
+        reviewed = self.root.parent / "evidence.md"
+        reviewed.write_text("Reviewed")
+        files = {}
+        for i, ident in enumerate(ids):
+            workspace = item["workspace"]
+            self.assertEqual(workspace["key"], ident)
+            path = Path(workspace["path"])
+            name = f"change-{i}.txt"
+            files[ident] = name
+            (path / name).write_text(f"Fixture change {i}")
+            self.assertEqual(self.cli("verify", run).returncode, 0)
+            self.assertEqual(self.cli("finish", run, "--reviewed", str(reviewed)).returncode, 0)
+            item = json.loads(self.cli("next", run).stdout)
+        self.assertTrue(item["complete"])
+
+        for outcome in item["outcomes"]:
+            ident = outcome["key"]
+            with self.subTest(ident=ident):
+                args = ("report", run, "--ticket", ident)
+                result = self.cli(*args, "--metadata")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                facts = json.loads(result.stdout)
+                self.assertEqual(facts["ticket"], ident)
+                self.assertEqual(facts["basis"], {"base": base, "head": base, "fingerprint": outcome["fingerprint"]})
+                self.assertEqual([change["path"] for change in facts["changes"]], [files[ident]])
+                self.assertNotIn(b"Private synthetic brief", result.stdout)
+
+                result = self.cli(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["basis"], facts["basis"])
+                html = Path(report["path"]).read_text()
+                self.assertIn(f"Change walkthrough · {ident}", html)
+                self.assertIn(files[ident], html)
+                self.assertNotIn("Private synthetic brief", html)
+                for other in files.keys() - {ident}:
+                    self.assertNotIn(files[other], html)
+
+        for invalid in ("first", "mixed/part:3", "../outside", ""):
+            result = self.cli("report", run, "--ticket", invalid, "--metadata")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(b"exact ID", result.stderr)
+        record = self.run.store / "runs" / (run + ".json")
+        state = json.loads(record.read_text())
+        state["outcomes"].append(state["outcomes"][0])
+        record.write_text(json.dumps(state))
+        result = self.cli("report", run, "--ticket", "FIRST", "--metadata")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b"exact ID", result.stderr)
 
     def test_walkthrough_records_local_changes_without_touching_source(self):
         for name in ("rename me", "deleted", "mixed"):
