@@ -2,8 +2,15 @@
 import hashlib
 import os
 import subprocess
+import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 from .project import git, require
 
@@ -25,6 +32,23 @@ def worktrees(root):
         if "branch" in fields:
             result[fields["branch"].removeprefix("refs/heads/")] = Path(fields["worktree"])
     return result
+
+
+@contextmanager
+def ticket_lock(store, branch):
+    lock = store / "locks" / (branch.split("/")[1] + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the lock file in place so every process uses the same file.
+    with lock.open("a+b") as stream:
+        try:
+            if sys.platform == "win32":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError(f"Cannot lock {branch}; another operation may be in progress: {exc}") from exc
+        yield
 
 
 def check_identity(root, task):
@@ -83,9 +107,15 @@ def fingerprint(path):
     return digest.hexdigest()
 
 
-def verify(path, task, checks):
+def clear_verification(task):
+    for field in ("fingerprint", "results", "verification_passed", "batch_revision", "verified_tree"):
+        task.pop(field, None)
+
+
+def verify(path, task, checks, *, bind_tree=False):
     task["phase"] = "working"
     before = fingerprint(path)
+    tree = staged_tree(path, task) if bind_tree else None
     results: list[dict] = []
     for args in checks:
         with tempfile.TemporaryFile() as log:
@@ -93,6 +123,7 @@ def verify(path, task, checks):
                 code = subprocess.run(args, cwd=path, check=False, stdin=subprocess.DEVNULL, stdout=log,
                                       stderr=subprocess.STDOUT, timeout=900).returncode
             except (OSError, subprocess.TimeoutExpired) as exc:
+                results.append({"command": args, "returncode": None})
                 return {"passed": False, "checks": results, "failure": str(exc)}
             results.append({"command": args, "returncode": code})
             if code:
@@ -101,6 +132,8 @@ def verify(path, task, checks):
                         "failure": log.read().decode(errors="replace")}
     require(before == fingerprint(path), "Checks changed files. Inspect and rerun verification")
     task.update(phase="verified", fingerprint=before, results=results)
+    if tree is not None:
+        task["verified_tree"] = tree
     return {"passed": True, "checks": results}
 
 
@@ -119,12 +152,17 @@ def staged_tree(path, task):
 
 
 def commit(path, task, title):
-    tree = staged_tree(path, task)
+    verified_tree = task.get("verified_tree")
+    require(verified_tree is not None, "Verify the staged tree before PR delivery")
+    require(staged_tree(path, task) == verified_tree,
+            "Staged tree differs from verification. Inspect and verify again")
     if git(path, "diff", "--cached", "--name-only"):
         git(path, "commit", "-m", title)
     sha = git(path, "rev-parse", "HEAD")
-    require(sha != task["base"] and git(path, "rev-parse", "HEAD^{tree}") == tree
-            and not git(path, "status", "--porcelain"), "No change or unverified commit")
+    require(git(path, "rev-parse", sha + "^{tree}") == verified_tree,
+            "Commit tree differs from verification. Preserve the local commit")
+    require(sha != task["base"] and not git(path, "status", "--porcelain"),
+            "No change or unverified commit")
     return sha
 
 

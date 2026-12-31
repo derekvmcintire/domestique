@@ -30,10 +30,18 @@ def outcome_attempt(item, config, run):
     require(checks is None or (isinstance(checks, list) and all(isinstance(c, dict) and "command" in c
             for c in checks)), "Invalid saved outcome check results")
     checked = isinstance(checks, list) and bool(checks)
+    codes = [c.get("returncode") for c in checks] if checked else []
+    functional = None
+    if any(type(code) is int and code != 0 for code in codes):
+        functional = False
+    elif (codes and all(type(code) is int and code == 0 for code in codes)
+          and item.get("verification_passed", item.get("phase") != "skipped") is True):
+        # Older skipped outcomes may carry a previous attempt's passing results.
+        functional = True
     return {"ticket": item["key"], "id": item.get("run") or run, "revision": item.get("sha") or item.get("fingerprint"),
             "base_revision": item.get("base"), "configured_guidance": config.get("documents"),
             "checks": [c["command"] for c in checks] if checked else None,
-            "functional_check": all(c.get("returncode") == 0 for c in checks) if checked else None}
+            "functional_check": functional}
 
 
 def read_group(paths):
