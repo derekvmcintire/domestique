@@ -3,7 +3,9 @@
 ## Find and settle the relevant guidance
 
 - Start from the existing configured documents, contributor instructions, and nearby code and tests. Follow relevant pointers in the README or service docs, including nested component guides. Read the specific files that can settle a setup choice.
-- On first setup, if those sources leave a gap, ask where a new engineer would find the team's coding standards, architecture decisions and examples, and documentation templates and structure. Reuse answers already available. Keep initial discovery targeted and read-only.
+- Offer the specific existing document and the addition to `documents` first. Check its actual contents, including component guidance under unconventional names. When it covers the decision, reuse it as written.
+- For a real gap, inspect the relevant CI job, manifest, tests or component example. Use the engineering standards template as an outline for a few editable sentences. Each proposed rule names its scope, cites a repository-relative path and identifies the relevant job, command or symbol. Preserve the command, arguments and working directory actually used by the project. Present evidence-backed text directly. If the evidence is insufficient, ask where the team resolves that particular decision or offer to defer it.
+- When two conventions coexist, show each convention with its source and location. Offer to keep both under their observed scopes, adopt a maintainer-chosen rule for a stated scope, or defer. Ask about the unresolved boundary only if the answer changes the proposal.
 - When two implementations remain plausible, describe the choice with a repository example. Ask one question at a time. If the maintainer is unsure, recommend the option best supported by the code or tests and explain what following it would mean for future changes.
 - Preserve existing guidance. Record agreed durable implementation rules and product context where future runs can find them. Keep feature-specific requirements in a project brief. Offer to defer optional choices and finish setup. On rerun, revisit a deferred item or edit the specific decision the maintainer wants to revise.
 
@@ -18,7 +20,7 @@
 
 Use the existing setup review to show the exact proposed rules, excerpts, titles, and links. Name every destination file, its audience, and the source a later run may consult for each purpose. For a source with a narrower audience, store an approved summary or a reference appropriate to the destination. Use the [guidance inventory template](../../../templates/guidance-inventory.md) if the project has no suitable inventory.
 
-Apply approved edits and register the local inventory and guidance paths in `documents`. A local inventory can record approved external references and their scope. Reuse approval while the material, purpose, and audience stay within that review. On rerun, start from the recorded inventory, update only the sources and decisions the maintainer approves, and retain unrelated document content and configuration. The maintainer can add, replace, remove, or defer sources.
+Preview the exact starter text, destination, any additions to `documents`, and any separately proposed check changes. Invite edits or Skip. Skipping the starter leaves documents and configuration as found for that decision. Apply approved edits and register the local inventory and guidance paths in `documents`. A local inventory can record approved external references and their scope. Reuse approval while the material, purpose, and audience stay within that review. On rerun, start from the recorded inventory, update only the sources and decisions the maintainer approves, and retain unrelated document content and configuration. The maintainer can add, replace, remove, or defer sources.
 
 ## Synthetic setup exercises
 
