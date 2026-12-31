@@ -1330,6 +1330,68 @@ class Repo(unittest.TestCase):
         self.assertEqual([task["key"] for task in state["outcomes"]], ["ITEM-1", "SECOND"])
         self.assertEqual(read_config(self.root), cfg)
 
+    def test_selected_batch_removal_requires_confirmation_and_preserves_work(self):
+        accepted = {"id": "ACCEPTED", "title": "Prior work", "instructions": "Synthetic prior", "after": []}
+        first = {"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []}
+        second = {"id": "SECOND", "title": "Independent", "instructions": "Synthetic second", "after": ["ACCEPTED"]}
+        dependent = {"id": "DEPENDENT", "title": "Dependent", "instructions": "Synthetic dependent", "after": ["FIRST"]}
+
+        def payload(*items):
+            return json.dumps(items).encode()
+
+        started = json.loads(self.cli("batch", input=payload(accepted, first, second, dependent)).stdout)
+        run = started["run"]
+        evidence = self.root.parent / "evidence.md"
+        evidence.write_text("Reviewed")
+        finish = ("finish", run, "--reviewed", str(evidence))
+        revise = ("batch", "--resume", run)
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli(*finish).returncode, 0)
+        active = json.loads(self.cli("next", run).stdout)["workspace"]
+        self.assertEqual(active["key"], "FIRST")
+        path = Path(active["path"])
+        (path / "change").write_text("Preserve this edit")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        batch_file = self.run.store / "batches" / (run + ".json")
+        reviewed_before = batch_file.read_bytes()
+        status_before = self.cli("status", run).stdout
+        refs_before = git(self.root, "show-ref")
+
+        preview = json.loads(self.cli(*revise, "--plan", input=payload(second)).stdout)
+        self.assertTrue(preview["active_changed"])
+        self.assertEqual(preview["changes"]["FIRST"], ["selected"])
+        self.assertEqual(preview["order"], ["SECOND"])
+        blocked = self.cli(*revise, input=payload(second))
+        self.assertEqual(blocked.returncode, 2, blocked.stderr)
+        self.assertIn(b"Review and accept the changed active item", blocked.stderr)
+        self.assertEqual(batch_file.read_bytes(), reviewed_before)
+        self.assertEqual(self.cli("status", run).stdout, status_before)
+        self.assertEqual(git(self.root, "show-ref"), refs_before)
+
+        applied = self.cli(*revise, "--accept-active-changes", input=payload(second))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        for command in (finish, ("verify", run)):
+            blocked = self.cli(*command)
+            self.assertEqual(blocked.returncode, 2, blocked.stderr)
+            self.assertIn(b"FIRST was removed", blocked.stderr)
+            self.assertIn(b"Use skip to continue", blocked.stderr)
+        restored = self.cli(*revise, "--accept-active-changes", input=payload(first, second, dependent))
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertIn(b"Verify the current selected item", self.cli(*finish).stderr)
+
+        applied = self.cli(*revise, "--accept-active-changes", input=payload(second, dependent))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        skipped = self.cli("skip", run, "--reason", "Removed from reviewed list")
+        self.assertEqual(skipped.returncode, 0, skipped.stderr)
+        self.assertEqual((path / "change").read_text(), "Preserve this edit")
+        self.assertEqual(json.loads(self.cli("next", run).stdout)["ticket"]["key"], "SECOND")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli(*finish).returncode, 0)
+        completed = json.loads(self.cli("next", run).stdout)
+        self.assertEqual(completed["skipped"]["DEPENDENT"], "needs FIRST")
+        self.assertEqual([(item["key"], item["phase"]) for item in completed["outcomes"]],
+                         [("ACCEPTED", "local"), ("FIRST", "skipped"), ("SECOND", "local")])
+
     def test_selected_batch_partial_completion_keeps_dependency_blocked(self):
         items = [{"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []},
                  {"id": "SECOND", "title": "Second", "instructions": "Synthetic second", "after": ["FIRST"]}]

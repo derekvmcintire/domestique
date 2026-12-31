@@ -98,7 +98,7 @@ class Run:
         reviewed = batch.reconcile(items, previous, completed, namespace=self.data["id"], updating=updating)
         changed = batch.changes(previous, reviewed)
         active = self.data["active"]["key"] if self.data["active"] else None
-        active_changed = bool(set(changed.get(active, ())) - {"selected"})
+        active_changed = bool(changed.get(active))
         tickets = batch.snapshot(reviewed, completed)
         choices = select(tickets, self.data["options"], ws.branches(self.root),
                          self.data["attempted"], "outside selected list")
@@ -114,6 +114,9 @@ class Run:
         if active_changed:
             task, _ = self.current()
             supporting.discard(self.store, task)
+            if not reviewed[task["key"]]["selected"]:
+                task.pop("batch_revision", None)
+                self.save()
         if not updating:
             git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
         save(batch_source.path, reviewed)
@@ -309,11 +312,11 @@ class Run:
         task, path = self.current()
         require(not task.get("base_branch") or task["phase"] in ("working", "waiting", "verified"),
                 "Reconcile the recorded stack publication with finish")
+        source = self.selected_batch() if self.data.get("batch") else None
+        revision = source.revision(task["key"]) if source else None
         task.pop("need", None)
         task["phase"] = "working"
         self.save()
-        source = self.selected_batch() if self.data.get("batch") else None
-        revision = source.revision(task["key"]) if source else None
         attempt = uuid.uuid4().hex
         self.scorecard.record(task, "verify", attempt)
         passed = False
