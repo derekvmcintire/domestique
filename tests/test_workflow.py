@@ -1475,6 +1475,67 @@ class Repo(unittest.TestCase):
         self.assertNotIn(b"private malformed source", invalid.stderr)
         self.assertFalse(self.run.store.exists())
 
+    def test_resume_requires_original_github_issue_and_repository(self):
+        remote = self.root.parent / "queue.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "provider": "github", "repository": "demo/example"}
+        number = 11
+
+        def snapshot():
+            tickets = Markdown(self.root, self.cfg).snapshot()
+            tickets["XX-01"].number = number
+            return tickets
+
+        with patch.object(GitHub, "snapshot", side_effect=snapshot):
+            original = Run(self.root, cfg)
+            started = original.begin(opts("#11"))
+            path = Path(started["workspace"]["path"])
+            (path / "change").write_text("Keep the original edit")
+            material = Path(original.context(temporary=True)["path"])
+            (material / "copy").write_text("Synthetic reference")
+            record = original.store / "xx-01.json"
+            before = record.read_bytes()
+            number = 22
+            with self.assertRaisesRegex(ValueError, "Recorded ticket identity differs"):
+                Run(self.root, cfg).begin(opts("#22", "--resume"))
+            number = 11
+            with self.assertRaisesRegex(ValueError, "Recorded ticket source differs"):
+                Run(self.root, {**cfg, "repository": "demo/other"}).begin(opts("#11", "--resume"))
+            with self.assertRaisesRegex(ValueError, "Recorded ticket source differs"):
+                Run(self.root, self.cfg).begin(opts("XX-01", "--resume"))
+            owner = original.store / "runs" / (started["run"] + ".json")
+            saved = owner.read_bytes()
+            owner.unlink()
+            with self.assertRaisesRegex(ValueError, "Cannot establish.*Inspect retained branch aw/xx-01"):
+                Run(self.root, cfg).begin(opts("#11", "--resume"))
+            owner.write_bytes(saved)
+            self.assertEqual(record.read_bytes(), before)
+            self.assertEqual((path / "change").read_text(), "Keep the original edit")
+            self.assertEqual((material / "copy").read_text(), "Synthetic reference")
+            self.assertEqual(original.context()["run"], started["run"])
+
+            resumed = Run(self.root, {**cfg, "repository": "Demo/Example"}).begin(opts("#11", "--resume"))
+            self.assertEqual(resumed["workspace"]["path"], str(path))
+            self.assertEqual(resumed["workspace"]["number"], 11)
+            self.assertEqual((path / "change").read_text(), "Keep the original edit")
+            self.assertFalse(material.exists())
+
+    def test_resume_requires_original_jira_site(self):
+        cfg = {**self.cfg, "provider": "jira", "jira": JIRA, "backlog": ""}
+        issue = jira_issue("DEMO-1")
+        with patch.object(Jira, "api", side_effect=jira_api(issues={"DEMO-1": issue})):
+            original = Run(self.root, cfg)
+            started = original.begin(opts("DEMO-1"))
+            path = Path(started["workspace"]["path"])
+            (path / "change").write_text("Keep the original edit")
+            changed = {**cfg, "jira": {**JIRA, "site": "https://other.atlassian.net"}}
+            with self.assertRaisesRegex(ValueError, "Recorded ticket source differs"):
+                Run(self.root, changed).begin(opts("DEMO-1", "--resume"))
+        self.assertEqual(original.context()["run"], started["run"])
+        self.assertEqual((path / "change").read_text(), "Keep the original edit")
+
     def test_failure_and_resume(self):
         self.cfg["checks"] = [[sys.executable, "-c", "exit(1)"]]
         first = self.run.begin(opts())

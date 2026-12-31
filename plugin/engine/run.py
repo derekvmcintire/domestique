@@ -1,5 +1,6 @@
 """Run one agent-driven transition at a time. Persist outside the working tree."""
 import json
+import re
 import subprocess
 import uuid
 from dataclasses import asdict
@@ -15,6 +16,20 @@ from .report_review import recommendation
 from .scorecard import Scorecard
 
 IMPLEMENTATION_AGENT = "domestique_implementation"
+
+
+def ticket_source(config):
+    provider = config["provider"]
+    if provider == "github":
+        source = config["repository"].lower()
+    elif provider == "jira":
+        source = config["jira"]["site"].lower()
+    elif provider == "markdown":
+        source = config["backlog"]
+    else:
+        raise ValueError("No ticket source")
+    require(isinstance(source, str) and source, "Missing ticket source")
+    return provider, source
 
 
 class Run:
@@ -198,8 +213,7 @@ class Run:
                 return {"complete": True, "outcomes": data["outcomes"], **choices,
                         "scorecard": self.scorecard.summarize(data, tickets, pull_states)}
             ticket = tickets[choices["eligible"][0]]
-        record = self.store / (ticket.branch.split("/")[1] + ".json")
-        prior = json.loads(record.read_text()) if record.is_file() else None
+        prior = self.resume_record(ticket) if opts["resume"] else None
         expected_pr = ticket.pr
         expected_draft = opts["draft"] if publishing else None
         if opts["revise"] and self.cfg["provider"] == "jira" and not direct:
@@ -245,6 +259,30 @@ class Run:
         self.scorecard.record(task, "resume" if opts["resume"] else "start")
         return {"run": data["id"], "ticket": asdict(ticket), "workspace": task,
                 "draft": opts["draft"], "ready": opts.get("ready", False), "documents": self.cfg["documents"]}
+
+    def resume_record(self, ticket):
+        name = ticket.branch.split("/")[1]
+        path = self.store / "trees" / name
+        inspect = f"Inspect retained branch {ticket.branch} and worktree {path}."
+        try:
+            prior = json.loads((self.store / (name + ".json")).read_text())
+            run_id = prior["run"]
+            require(re.fullmatch(r"[a-f0-9]{32}", run_id), "Invalid recorded run ID")
+            owner = json.loads((self.store / "runs" / (run_id + ".json")).read_text())
+            require(owner["id"] == run_id, "Invalid recorded run")
+            direct = self.data.get("task_key")
+            if direct or owner.get("task_key"):
+                same_source = direct == owner.get("task_key") == ticket.key
+            else:
+                same_source = ticket_source(owner["config"]) == ticket_source(self.cfg)
+            key, number = prior["key"], prior["number"]
+            require(isinstance(key, str) and type(number) is int, "Invalid recorded ticket identity")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise ValueError(f"Cannot establish the recorded ticket identity. {inspect}") from exc
+        require(same_source, f"Recorded ticket source differs from this request. {inspect}")
+        require((key, number) == (ticket.key, ticket.number),
+                f"Recorded ticket identity differs from this request. {inspect}")
+        return prior
 
     def context(self, *, temporary=False, discard=False):
         task, _ = self.current()
