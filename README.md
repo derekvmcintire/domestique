@@ -88,6 +88,17 @@ If a ticket is ambiguous, the agent asks one focused question and keeps the work
 
 In Codex, a configured project agent can implement routine tickets while the parent verifies and delivers them. Add `--no-delegate` for a parent-only run. [Implementation routing](docs/workflow-reference.md#implementation-routing-in-codex)
 
+## Which ticket comes next?
+
+`$start-work` picks the first eligible ticket in your backlog’s order. A blocked ticket keeps its place in that order while Domestique looks for work it can start.
+
+- **GitHub Projects** considers unarchived issues in `Todo` using the board’s `Priority` option order. Lower issue numbers win ties. Issues without a priority come last.
+- **GitHub Issues** uses the lowest issue number first, unless a Markdown backlog sets the order. GitHub labels don't affect selection.
+- **Markdown** follows rows from top to bottom.
+- **Jira** uses `jira.order` (`priority`, `oldest` or `newest`), then issue key.
+
+Preview the order and skipped tickets with `$start-work --plan --until-blocked` in Codex or `/domestique:start-work --plan --until-blocked` in Claude Code. See the [queue rules and worked example](docs/workflow-reference.md#queue-rules) for dependencies and explicit ticket requests.
+
 ## What’s in the config?
 
 Setup writes `.workflow/config.json` for you. This example uses a local Markdown backlog and Python tests.
@@ -114,7 +125,7 @@ Setup writes `.workflow/config.json` for you. This example uses a local Markdown
 | `github_project`                  | Optional board URL for the `github` provider. Leave `backlog` empty to use the board.                                                           |
 | `base`, `repository`              | The starting branch and GitHub `owner/repo`. For GitHub queues or PR delivery, use the default branch and a repository matching `origin`.       |
 | `documents`                       | Project files the agent should read, such as coding standards.                                                                                  |
-| `manual_labels`, `blocked_labels` | Optional Jira label filters for human or blocked work. GitHub ignores these lists, including saved legacy values.                               |
+| `manual_labels`, `blocked_labels` | Required lists in schema 1. Use `[]` for each unless filtering Jira tickets. GitHub ignores both lists.                                         |
 | `checks`                          | Commands to run in the ticket worktree, each written as a list of arguments. Review them during setup. A failed check blocks PR delivery.       |
 | `allow_drafts`                    | Permits an explicit `--draft` request. Local work remains the default.                                                                          |
 | `allow_ready_prs`                 | Permits an explicit `--ready` request. Defaults to false when omitted.                                                                          |
