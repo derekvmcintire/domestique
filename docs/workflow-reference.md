@@ -52,6 +52,20 @@ Set `provider` to `jira`, leave `backlog` empty, and omit `github_project`. Add 
 - For a user-selected list, use `$start-work --batch` in Codex or `/domestique:start-work --batch` in Claude Code. Paste the list or use `--batch file PATH`. [Selected batches](../plugin/skills/start-work/references/selected-batches.md) support preview, stable item IDs, dependencies, and review of revised lists in the same local run.
 - Use `$review-work RUN` to review a pasted task by run ID. For a draft, the same repository, branch, review and check requirements apply as for tickets. A pasted task gets the PR title “Direct task”.
 
+## Ordered draft stacks
+
+Preview the head and base branches with `$start-work APP-01 APP-02 APP-03 --stacked --plan`. Publish with `--stacked --draft` when draft delivery is enabled. For a project based on `main`, the proposed targets are:
+
+| Head | PR base |
+|---|---|
+| `aw/app-01` | `main` |
+| `aw/app-02` | `aw/app-01` |
+| `aw/app-03` | `aw/app-02` |
+
+Each subsequent worktree starts at its parent's recorded published head. Its review and checks cover the incremental change. Within this explicitly ordered group, an earlier fully delivered draft can satisfy an internal dependency. External prerequisites retain their normal completion requirements. A blocked or changed parent stops the chain.
+
+Keep the run ID and reviewed evidence for each item until delivery is confirmed. On interruption inspect `status RUN` for prior draft URLs, base branches, heads and the active worktree. If a commit or push may have succeeded, compare the recorded revisions and retry `finish RUN --reviewed FILE --draft` in the same run with the original evidence. Matching publication is reused. An unexpected head, target or PR stops recovery. Use `next RUN` after each confirmed draft. The maintainer takes over the published stack for any restacking, retargeting or merging.
+
 ## Offline walkthroughs
 
 Run `python3 "$DM" report "$RUN"` or pass a ticket key such as `'#42'`. If a finished batch contains several tickets, use `report "$RUN" --ticket '#42'`. For a published run, the report describes its recorded PR revision. For a branch or PR whose refs are already available locally, use `report --base origin/main --head refs/pull/42/head`. Explicit comparisons use the common ancestor. Reports also cover staged, unstaged, and nonignored untracked paths in a recorded local worktree.

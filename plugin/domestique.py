@@ -42,6 +42,7 @@ def parser():
     walkthrough.add_argument("--output", type=Path, help="New HTML file outside the repository")
     start = sub.add_parser("start", allow_abbrev=False)
     start.add_argument("ids", nargs="*")
+    start.add_argument("--stacked", action="store_true", help="Chain these ordered ticket drafts")
     direct = start.add_mutually_exclusive_group()
     direct.add_argument("--task-stdin", action="store_true", help="Read one direct task from stdin")
     direct.add_argument("--item-stdin", action="store_true", help="Read one selected item as JSON from stdin")
@@ -96,7 +97,10 @@ def options(args):
     require(not ids or not (args.count or args.until_blocked or args.next),
             "Choose named tickets or automatic selection")
     require(not (args.resume or args.revise) or len(ids) == 1, "Resume one named ticket")
-    return {"ids": ids, "draft": args.draft, "plan": args.plan, "revise": args.revise,
+    if args.stacked:
+        require(len(ids) >= 2 and len(set(ids)) == len(ids) and not (args.resume or args.revise)
+                and (args.draft or args.plan), "Stacked work needs ordered distinct tickets and --plan or --draft")
+    return {"ids": ids, "stacked": args.stacked, "draft": args.draft, "plan": args.plan, "revise": args.revise,
             "resume": args.resume or args.revise,
             "limit": None if args.until_blocked else (args.count or len(ids) or 1)}
 
