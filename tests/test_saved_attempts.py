@@ -96,6 +96,28 @@ class SavedAttempts(unittest.TestCase):
         self.assertIsNone(other["evidence"][0]["human_acceptance"])
         self.assertIsNone(report["recommendation"])
 
+    def test_saved_outcome_distinguishes_failed_checks_from_unavailable_checks(self):
+        passed = {"command": ["first-check"], "returncode": 0}
+        failed = {"command": ["second-check"], "returncode": 2}
+        unavailable = {"command": ["second-check"], "returncode": None}
+        attempts = {"outcomes": [
+            {"key": "UI-01", "run": "failed", "phase": "skipped",
+             "verification_passed": False, "results": [passed, failed]},
+            {"key": "UI-01", "run": "unavailable", "phase": "skipped",
+             "verification_passed": False, "results": [passed, unavailable]},
+            {"key": "UI-01", "run": "interrupted", "phase": "skipped"},
+            {"key": "UI-01", "run": "legacy-skip", "phase": "skipped", "results": [passed]},
+            {"key": "UI-01", "run": "legacy-pass", "phase": "local", "results": [passed]},
+            {"key": "UI-01", "run": "passed", "phase": "local",
+             "verification_passed": True, "results": [passed]},
+        ]}
+        result = self.invoke({"outcomes": []}, attempts)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        evidence = json.loads(result.stdout)["tickets"]["UI-01"]["candidate"]["evidence"]
+        checks = {row["id"]: row["functional_check"] for row in evidence}
+        self.assertEqual(checks, {"failed": False, "unavailable": None, "interrupted": None,
+                                  "legacy-skip": None, "legacy-pass": True, "passed": True})
+
     def test_repeated_topic_and_duplicate_attempt_identity(self):
         for row in self.candidate:
             row["supplied_guidance"] = []
