@@ -19,7 +19,7 @@ from domestique import options, parser
 from engine import workspace
 from engine.github import GitHub, update_body
 from engine.jira import Jira, JiraError
-from engine.project import configure, discover, git, read_config, validate
+from engine.project import configure, discover, doctor, git, read_config, validate
 from engine.queue import Markdown, github_queue, graph, rows, select
 from engine.run import Run
 from engine.scorecard import NANOSECONDS
@@ -580,6 +580,14 @@ class Repo(unittest.TestCase):
         configure(self.root, self.proposal, True)
         self.assertEqual(read_config(self.root), {**legacy, "allow_ready_prs": True})
 
+    def test_doctor_reports_missing_nul_delimited_worktree_listing(self):
+        with patch("engine.project.git", side_effect=ValueError("unknown switch z")) as run_git, \
+                self.assertRaisesRegex(ValueError, r"worktree list --porcelain -z.*Git 2\.36 or newer"):
+            doctor(self.root, self.cfg)
+        run_git.assert_called_once_with(self.root, "worktree", "list", "--porcelain", "-z")
+        self.assertEqual(worktrees(self.root), {"main": self.root})
+        self.assertFalse(self.run.store.exists())
+
     @unittest.skipUnless(sys.platform != "win32", "requires POSIX executable permission bits")
     def test_doctor_checks_executable_paths_without_running_scripts(self):
         script = self.root / "check.sh"
@@ -614,6 +622,14 @@ class Repo(unittest.TestCase):
                 self.assertFalse(self.run.store.exists())
 
     def test_doctor_remains_read_only_with_deferred_or_settled_guidance(self):
+        name = "path with spaces and 'quotes'"
+        if sys.platform != "win32":
+            name += "\nand a newline"
+        extra = self.root.parent / name
+        git(self.root, "worktree", "add", "-b", "other", str(extra))
+        registered = worktrees(self.root)
+        self.assertEqual(registered["other"], extra)
+        refs = git(self.root, "show-ref")
         guide, template, inventory = self.seed_guidance_project()
         service = guide.parent.parent
         (service / "cli.py").write_text("def list_rows(client):\n    return client.read_rows()\n")
@@ -655,6 +671,8 @@ class Repo(unittest.TestCase):
                 self.assertEqual(git(self.root, "status", "--porcelain=v1"), before_status)
                 self.assertFalse((self.root / "check-ran").exists())
                 self.assertFalse(self.run.store.exists())
+                self.assertEqual(worktrees(self.root), registered)
+                self.assertEqual(git(self.root, "show-ref"), refs)
                 if previous_results is not None:
                     self.assertEqual(results, previous_results)
                 previous_results = results
