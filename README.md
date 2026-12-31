@@ -6,7 +6,7 @@ You get a worktree path and a summary of what passed and what still needs review
 
 ## Install
 
-- Start with a Git repository that has at least one commit, Python 3.9+ and Git 2.30+. For a first run of this early release, try a disposable project.
+- Start with a Git repository that has at least one commit, Python 3.9+ and Git 2.36+. For a first run of this early release, try a disposable project.
 - For GitHub queues or PR delivery, you’ll also need Git remote access and an authenticated GitHub CLI (`gh`) that supports `gh api --slurp`.
 
 **Codex** — run in a terminal, then restart the client.

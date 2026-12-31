@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 CONFIG = ".workflow/config.json"
+WORKTREE_LIST_ARGS = ("worktree", "list", "--porcelain", "-z")
 JIRA_SITE = re.compile(r"https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.atlassian\.net")
 JIRA_ORDER = {"priority": "priority DESC", "oldest": "created ASC", "newest": "created DESC"}
 JIRA_ID = re.compile(r"[1-9][0-9]*")
@@ -195,6 +196,11 @@ def doctor(root, cfg):
         tools.add("gh")
     missing = sorted(t for t in tools if not (shutil.which(t) if "/" not in t else (root / t).is_file()))
     require(not missing, f"Missing executables: {missing}")
+    try:
+        git(root, *WORKTREE_LIST_ARGS)
+    except ValueError as exc:
+        raise ValueError("Doctor could not run git worktree list --porcelain -z. "
+                         f"Use Git 2.36 or newer. {exc}") from exc
     if uses_github:
         command(root, "gh", "auth", "status", "--hostname", "github.com")
     if cfg["provider"] != "github":

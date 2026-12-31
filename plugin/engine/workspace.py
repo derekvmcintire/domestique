@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .project import git, require
+from .project import WORKTREE_LIST_ARGS, git, require
 
 
 def common(root):
@@ -20,7 +20,7 @@ def branches(root):
 
 def worktrees(root):
     result = {}
-    for record in git(root, "worktree", "list", "--porcelain", "-z").split("\0\0"):
+    for record in git(root, *WORKTREE_LIST_ARGS).split("\0\0"):
         fields = dict(line.split(" ", 1) for line in record.split("\0") if " " in line)
         if "branch" in fields:
             result[fields["branch"].removeprefix("refs/heads/")] = Path(fields["worktree"])
