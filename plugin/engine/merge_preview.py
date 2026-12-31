@@ -27,6 +27,10 @@ def orders(numbers, after, prefix=()):
 def queue_edges(tickets, pulls, after):
     selected = {pull["html_url"]: number for number, pull in pulls.items()}
     for ticket in tickets.values():
+        urls = ticket.open_pr_urls
+        if len(urls) > 1 and selected.keys() & set(urls):
+            raise ValueError(f"Ambiguous PR links for {ticket.key}: " + ", ".join(urls))
+    for ticket in tickets.values():
         if ticket.pr not in selected:
             continue
         for key in ticket.after:
