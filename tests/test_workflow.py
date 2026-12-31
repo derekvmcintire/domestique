@@ -877,6 +877,8 @@ class Repo(unittest.TestCase):
             opts("XX-01", "XX-02", "--stacked", "--ready")
 
     def test_ready_publication_survives_reload_and_confirms_remote_state(self):
+        backlog = self.root / "docs/backlog.md"
+        backlog.write_text(BACKLOG.replace("First change", "First change fixes #900"))
         remote = self.root.parent / "ready.git"
         git(self.root, "init", "--bare", str(remote))
         git(self.root, "remote", "add", "origin", str(remote))
@@ -915,6 +917,8 @@ class Repo(unittest.TestCase):
             self.assertEqual(git(remote, "branch", "--list", branch), "")
             result = runner.finish("Reviewed", False, False, ready=True)
             self.assertEqual(result["url"], pulls[0]["html_url"])
+            self.assertEqual(git(remote, "log", "-1", "--format=%B", result["sha"]), "Implement XX-01")
+            self.assertNotRegex(pulls[0]["body"], r"#900|Closes|Refs")
             self.assertEqual(len(pulls), 1)
             self.assertFalse(path.exists())
             card = runner.pick()["scorecard"]
@@ -946,6 +950,7 @@ class Repo(unittest.TestCase):
             outcome = runner.finish("Reviewed", True, False)
         self.assertEqual(git(remote, "rev-parse", first["workspace"]["branch"]), outcome["sha"])
         self.assertEqual(publish.call_args.args[2], "Direct task")
+        self.assertEqual(git(remote, "log", "-1", "--format=%B", outcome["sha"]), "Direct task")
         body = publish.call_args.args[3]
         self.assertIn("Reviewed", body)
         self.assertNotRegex(body, r"Private text|Private tracker reference|Private supporting material|#42|Closes|Refs")
@@ -1084,7 +1089,7 @@ class Repo(unittest.TestCase):
         git(self.root, "remote", "add", "origin", str(remote))
         git(self.root, "push", "origin", "main")
         cfg = {**self.cfg, "provider": "jira", "jira": JIRA, "backlog": "", "allow_drafts": True}
-        issue = jira_issue("DEMO-1")
+        issue = jira_issue("DEMO-1", summary="Synthetic Jira issue fixes #900")
         url = "https://example.org/pull/1"
         with patch.object(Jira, "api", side_effect=jira_api(issues={"DEMO-1": issue})), \
                 patch.object(GitHub, "check_repository"), patch.object(GitHub, "lookup") as lookup, \
@@ -1101,6 +1106,7 @@ class Repo(unittest.TestCase):
             self.assertIn("[DEMO-1](https://example.atlassian.net/browse/DEMO-1)",
                           publish.call_args.args[3])
             self.assertEqual(publish.call_args.args[2], "DEMO-1")
+            self.assertEqual(git(remote, "log", "-1", "--format=%B", published["sha"]), "Implement DEMO-1")
             self.assertNotRegex(publish.call_args.args[3], "Closes|Refs|Synthetic Jira issue")
             lookup.return_value = {"head": {"sha": published["sha"]}, "html_url": url}
             revised = runner.begin(opts("DEMO-1", "--revise", "--draft"))
@@ -1571,7 +1577,7 @@ class Repo(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run.check()
 
-    def publish(self, ignored=False):
+    def publish(self, ignored=False, *, partial=False):
         remote = self.root.parent / "fake.git"
         git(self.root, "init", "--bare", str(remote))
         git(self.root, "remote", "add", "origin", str(remote))
@@ -1584,6 +1590,7 @@ class Repo(unittest.TestCase):
             def snapshot(self):
                 tickets = local.snapshot()
                 tickets["XX-01"].number = 15
+                tickets["XX-01"].title = "Synthetic change fixes #900"
                 return tickets
 
             def lookup(self, branch, *, draft=True):
@@ -1601,9 +1608,12 @@ class Repo(unittest.TestCase):
         if ignored:
             (path / "ignored").write_text("preserve")
         self.assertTrue(runner.check()["passed"])
-        outcome = runner.finish("Reviewed", True, False)
-        self.assertIn("Closes #15", fake.pr["body"])
+        outcome = runner.finish("Reviewed", True, partial)
+        self.assertEqual(re.findall(r"(?:Closes|Refs) #\d+", fake.pr["body"]),
+                         ["Refs #15" if partial else "Closes #15"])
+        self.assertNotIn("#900", fake.pr["body"])
         self.assertEqual(git(remote, "rev-parse", "aw/xx-01"), outcome["sha"])
+        self.assertEqual(git(remote, "log", "-1", "--format=%B", outcome["sha"]), "Implement #15")
         self.assertEqual(path.exists(), ignored)
         self.assertEqual("aw/xx-01" in worktrees(self.root), ignored)
         self.assertIn("aw/xx-01", branches(self.root))
@@ -1622,9 +1632,22 @@ class Repo(unittest.TestCase):
         git(self.root, "init", "--bare", str(remote))
         git(self.root, "remote", "add", "origin", str(remote))
         git(self.root, "push", "origin", "main")
-        cfg = {**self.cfg, "allow_drafts": True, "repository": "demo/example"}
-        runner = Run(self.root, cfg)
+        cfg = {**self.cfg, "provider": "github", "allow_drafts": True, "repository": "demo/example"}
         ids = ("XX-01", "XX-02", "XX-03")
+        local = Markdown(self.root, self.cfg)
+
+        def snapshot():
+            tickets = local.snapshot()
+            for number, key in enumerate(ids, start=15):
+                tickets[key].number = number
+                tickets[key].title += " resolves #900"
+            return tickets
+
+        provider = GitHub(self.root, cfg)
+        mock_snapshot = patch.object(provider, "snapshot", side_effect=snapshot)
+        mock_snapshot.start()
+        self.addCleanup(mock_snapshot.stop)
+        runner = Run(self.root, cfg, provider)
         expected_bases = ["main", "aw/xx-01", "aw/xx-02"]
         heads = [f"aw/{key.lower()}" for key in ids]
         plan = runner.begin(opts(*ids, "--stacked", "--plan"))
@@ -1674,7 +1697,7 @@ class Repo(unittest.TestCase):
                 if index == 1:
                     with self.assertRaisesRegex(RuntimeError, "Lost publication response"):
                         runner.finish("Increment verified", True, False)
-                    runner = Run(self.root, cfg)
+                    runner = Run(self.root, cfg, provider)
                     runner.load(run_id)
                     self.assertEqual(len(runner.data["outcomes"]), 1)
                     self.assertEqual(runner.data["active"]["phase"], "committed")
@@ -1683,8 +1706,14 @@ class Repo(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Conflicting"):
                         runner.finish("Increment verified", True, False)
                     pulls[task["branch"]]["base"]["ref"] = expected_bases[index]
-                outcome = runner.finish("Increment verified", True, False)
+                partial = index == len(ids) - 1
+                outcome = runner.finish("Increment verified", True, partial)
                 sha = outcome["sha"]
+                self.assertEqual(git(remote, "log", "-1", "--format=%B", sha), f"Implement #{15 + index}")
+                body = pulls[task["branch"]]["body"]
+                reference = "Refs" if partial else "Closes"
+                self.assertEqual(re.findall(r"(?:Closes|Refs) #\d+", body), [f"{reference} #{15 + index}"])
+                self.assertNotIn("#900", body)
                 self.assertEqual(git(remote, "rev-parse", sha + "^"), base)
                 self.assertEqual(git(remote, "diff", "--name-only", base, sha), key)
                 self.assertEqual(pulls[task["branch"]]["base"]["ref"], expected_bases[index])
@@ -1700,6 +1729,9 @@ class Repo(unittest.TestCase):
 
     def test_publish(self):
         self.publish()
+
+    def test_publish_partial(self):
+        self.publish(partial=True)
 
     def test_preserve_ignored(self):
         self.publish(True)

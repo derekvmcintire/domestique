@@ -442,10 +442,15 @@ class Run:
             title = ticket.title
         else:
             title = f"{ticket.key} {ticket.title}".splitlines()[0][:100].strip()
+        if self.data.get("task_key"):
+            subject = "Direct task"
+        else:
+            identifier = f"#{ticket.number}" if ticket.number else ticket.key
+            subject = f"Implement {identifier}"
         delivery = self.delivery
         if task.get("base_branch"):
             delivery = delivery.for_base(task["base_branch"])
-            sha, remote = stack.commit(self.root, delivery, path, task, title, ticket.pr, self.save)
+            sha, remote = stack.commit(self.root, delivery, path, task, subject, ticket.pr, self.save)
         else:
             prior = self.delivery.lookup(branch, draft=draft)
             remote = ws.remote_sha(self.root, branch)
@@ -458,7 +463,7 @@ class Run:
                 require(remote == task["start"] or (self.data["options"]["resume"] and
                         ws.git(path, "merge-base", remote, task["start"]) == remote),
                         "Remote branch changed")
-            sha = ws.commit(path, task, title)
+            sha = ws.commit(path, task, subject)
         task.update(sha=sha, phase="committed")
         self.save()
         if remote != sha:
