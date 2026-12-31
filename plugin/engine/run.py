@@ -318,7 +318,9 @@ class Run:
         self.scorecard.record(task, "verify", attempt)
         passed = False
         try:
-            results = ws.verify(path, task, self.cfg["checks"])
+            options = self.data["options"]
+            bind_tree = not task.get("base_branch") and (options["draft"] or options.get("ready", False))
+            results = ws.verify(path, task, self.cfg["checks"], bind_tree=bind_tree)
             if source and results["passed"]:
                 require(revision == source.revision(task["key"]), "Selected item changed during verification")
                 task["batch_revision"] = revision

@@ -83,9 +83,10 @@ def fingerprint(path):
     return digest.hexdigest()
 
 
-def verify(path, task, checks):
+def verify(path, task, checks, *, bind_tree=False):
     task["phase"] = "working"
     before = fingerprint(path)
+    tree = staged_tree(path, task) if bind_tree else None
     results: list[dict] = []
     for args in checks:
         with tempfile.TemporaryFile() as log:
@@ -101,6 +102,8 @@ def verify(path, task, checks):
                         "failure": log.read().decode(errors="replace")}
     require(before == fingerprint(path), "Checks changed files. Inspect and rerun verification")
     task.update(phase="verified", fingerprint=before, results=results)
+    if tree is not None:
+        task["verified_tree"] = tree
     return {"passed": True, "checks": results}
 
 
@@ -119,12 +122,17 @@ def staged_tree(path, task):
 
 
 def commit(path, task, title):
-    tree = staged_tree(path, task)
+    verified_tree = task.get("verified_tree")
+    require(verified_tree is not None, "Verify the staged tree before PR delivery")
+    require(staged_tree(path, task) == verified_tree,
+            "Staged tree differs from verification. Inspect and verify again")
     if git(path, "diff", "--cached", "--name-only"):
         git(path, "commit", "-m", title)
     sha = git(path, "rev-parse", "HEAD")
-    require(sha != task["base"] and git(path, "rev-parse", "HEAD^{tree}") == tree
-            and not git(path, "status", "--porcelain"), "No change or unverified commit")
+    require(git(path, "rev-parse", sha + "^{tree}") == verified_tree,
+            "Commit tree differs from verification. Preserve the local commit")
+    require(sha != task["base"] and not git(path, "status", "--porcelain"),
+            "No change or unverified commit")
     return sha
 
 
