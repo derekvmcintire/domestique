@@ -217,4 +217,6 @@ The scorecard separates published drafts from their observed adoption. It report
 
 The local event files under `domestique/metrics` in the common Git directory record only identifiers, timestamps and structured outcomes. Batch previews leave those files untouched. Historical manual evaluation files remain where they were saved.
 
+For a read-only comparison of explicitly selected local records, see [Compare saved attempts](compare-saved-attempts.md).
+
 The [pre-run usage preview proposal](pre-run-usage-preview.md) shows how a host could pair the scope preview and final scorecard with separately sourced usage and allowance observations.
