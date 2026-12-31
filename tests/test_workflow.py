@@ -812,7 +812,7 @@ class Repo(unittest.TestCase):
         self.assertNotIn(b"Synthetic instructions", started.stdout)
         run = first["run"]
         self.assertNotIn(b"Synthetic instructions", self.cli("status", run).stdout)
-        self.assertEqual(json.loads(self.cli("task", run).stdout)["instructions"], text)
+        self.assertEqual(json.loads(self.cli("task", run).stdout), {"instructions": text})
         task_file, = (self.run.store / "tasks").iterdir()
         self.assertEqual(stat.S_IMODE(task_file.stat().st_mode), 0o600)
 
@@ -932,8 +932,8 @@ class Repo(unittest.TestCase):
                 patch.object(GitHub, "publish", return_value="https://example.org/pull/1") as publish, \
                 patch("engine.workspace.cleanup", return_value="Dry-run cleanup"):
             runner = Run(self.root, self.no_backlog(drafts=True))
-            first = runner.begin_item(opts("--item-stdin", "--draft"), "Private text: --draft #42",
-                                      "Private tracker reference")
+            first = runner.begin(opts("--item-stdin", "--draft"), "Private text: --draft #42",
+                                 reference="Private tracker reference")
             path = Path(first["workspace"]["path"])
             (path / "change").write_text("hello")
             git(path, "add", "change")
@@ -1431,8 +1431,10 @@ class Repo(unittest.TestCase):
         self.assertEqual(started.returncode, 0, started.stderr)
         first = json.loads(started.stdout)
         self.assertFalse(first["draft"])
-        self.assertNotIn(item["reference"].encode(), started.stdout)
-        self.assertNotIn(item["reference"].encode(), self.cli("status", first["run"]).stdout)
+        status = self.cli("status", first["run"])
+        for field in ("instructions", "reference"):
+            self.assertNotIn(item[field].encode(), started.stdout)
+            self.assertNotIn(item[field].encode(), status.stdout)
         task = json.loads(self.cli("task", first["run"]).stdout)
         self.assertEqual(task, {"instructions": item["instructions"], "reference": item["reference"]})
         self.assertEqual(read_config(self.root), cfg)
