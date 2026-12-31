@@ -152,8 +152,10 @@ class GitHub:
                 and prs[0]["base"]["ref"] == self.cfg["base"], "Conflicting PR state, delivery mode or base branch")
         return prs[0]
 
-    def publish(self, branch, sha, title, body, *, draft=True):
+    def publish(self, branch, sha, title, body, *, draft=True, expected_pr=None):
         prior = self.lookup(branch, draft=draft)
+        require(not expected_pr or (prior and prior["html_url"] == expected_pr),
+                "Expected PR changed or disappeared after push. Preserve workspace and reconcile")
         if prior:
             require(prior["head"]["sha"] == sha, "PR head has not reached the pushed SHA")
             previous = prior.get("body") or ""
@@ -171,6 +173,7 @@ class GitHub:
                 if not self.lookup(branch, draft=draft):
                     raise
         pr = self.lookup(branch, draft=draft)
-        require(pr and pr["head"]["sha"] == sha and body in (pr.get("body") or ""),
+        require(pr and (not expected_pr or pr["html_url"] == expected_pr)
+                and pr["head"]["sha"] == sha and body in (pr.get("body") or ""),
                 "PR could not be verified, preserve workspace")
         return pr["html_url"]

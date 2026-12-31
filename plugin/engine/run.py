@@ -60,6 +60,8 @@ class Run:
         require(not options.get("ready") or self.cfg.get("allow_ready_prs"),
                 "Ready PRs disabled in this project's config")
         require(not (options.get("ready") and options["draft"]), "Choose one publication mode")
+        if options["revise"] and not options["plan"] and self.cfg["provider"] in ("markdown", "jira"):
+            require(self.delivery is not None, "Revision requires GitHub delivery")
         if task_text is not None:
             require(task_text.strip(), "Provide nonempty task instructions")
         if self.cfg["provider"] == "none" and task_text is None and not task_key:
@@ -227,21 +229,23 @@ class Run:
         opts = data["options"]
         direct = data.get("task_key")
         prior = self.resume_record(ticket) if opts["resume"] else None
-        expected_pr = ticket.pr
+        recorded_pr = (prior.get("url") or prior.get("expected_pr")) if prior else None
+        expected_pr = recorded_pr or ticket.pr
         expected_draft = opts["draft"] if publishing else None
-        if opts["revise"] and self.cfg["provider"] == "jira" and not direct:
-            require(self.delivery is not None, "Jira revision requires GitHub delivery")
+        if opts["revise"] and self.cfg["provider"] in ("markdown", "jira") and not direct:
             if not publishing:
                 self.delivery.check_repository()
-            jira_pr = self.delivery.lookup(ticket.branch, draft=expected_draft)
-            require(jira_pr, "Revision requires an existing open PR")
-            expected_pr = jira_pr["html_url"]
+            existing = self.delivery.lookup(ticket.branch, draft=expected_draft)
+            require(existing, "Revision requires an existing open PR")
+            require(not recorded_pr or existing["html_url"] == recorded_pr, "Different PR now owns ticket")
+            expected_pr = existing["html_url"]
         require(not opts["revise"] or expected_pr, "Revision requires an existing open PR")
         if ticket.pr:
             if self.delivery is None:
                 raise ValueError("Current provider cannot inspect a PR")
             pr = self.delivery.lookup(ticket.branch, draft=expected_draft)
             require(pr and pr["html_url"] == ticket.pr, "PR does not match this workflow branch")
+            require(not recorded_pr or pr["html_url"] == recorded_pr, "Different PR now owns ticket")
         if remote_base and opts["resume"] and (direct or self.cfg["provider"] != "github"):
             base = "refs/remotes/origin/" + self.cfg["base"]
             require(prior and git(self.root, "merge-base", prior["base"], base) == prior["base"],
@@ -498,6 +502,7 @@ class Run:
             identifier = f"#{ticket.number}" if ticket.number else ticket.key
             subject = f"Implement {identifier}"
         delivery = self.delivery
+        expected_pr = None
         if task.get("base_branch"):
             delivery = delivery.for_base(task["base_branch"])
             sha, remote = stack.commit(self.root, delivery, path, task, subject, ticket.pr, self.save)
@@ -514,6 +519,8 @@ class Run:
                         ws.git(path, "merge-base", remote, task["start"]) == remote),
                         "Remote branch changed")
             sha = ws.commit(path, task, subject)
+            if prior:
+                expected_pr = task["expected_pr"] = prior["html_url"]
         task.update(sha=sha, phase="committed")
         self.save()
         if remote != sha:
@@ -526,7 +533,7 @@ class Run:
             body += f"\n\n{link} #{ticket.number}"
         elif ticket.url:
             body += f"\n\nJira issue [{ticket.key}]({ticket.url})"
-        url = delivery.publish(branch, sha, title, body, draft=draft)
+        url = delivery.publish(branch, sha, title, body, draft=draft, expected_pr=expected_pr)
         task.update(phase="published", url=url, ready=ready)
         result = self._conclude(task)
         try:
