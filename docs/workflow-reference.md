@@ -76,7 +76,7 @@ Keep the run ID and reviewed evidence for each item until delivery is confirmed.
 
 ## Offline walkthroughs
 
-Run `python3 "$DM" report "$RUN"` or pass a ticket key such as `'#42'`. If a finished batch contains several tickets, use `report "$RUN" --ticket '#42'`. For a published run, the report describes its recorded PR revision. For a branch or PR whose refs are already available locally, use `report --base origin/main --head refs/pull/42/head`. Explicit comparisons use the common ancestor. Reports also cover staged, unstaged, and nonignored untracked paths in a recorded local worktree.
+Run `python3 "$DM" report "$RUN"` or pass a ticket key such as `'#42'`. If a finished run contains several tickets, use `report "$RUN" --ticket '#42'`. For a selected batch, use the exact item ID, such as `--ticket 'FIRST'`. For a published run, the report describes its recorded PR revision. For a branch or PR whose refs are already available locally, use `report --base origin/main --head refs/pull/42/head`. Explicit comparisons use the common ancestor. Reports also cover staged, unstaged, and nonignored untracked paths in a recorded local worktree.
 
 The command returns the absolute HTML path. By default it writes a private file under the common Git directory. Use `--output /absolute/path/report.html` for a new file outside the repository. Open it directly in a browser. The report embeds its styles and uses in-page links.
 

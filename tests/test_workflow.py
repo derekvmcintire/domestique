@@ -1789,6 +1789,63 @@ class Repo(unittest.TestCase):
     def test_preserve_ignored(self):
         self.publish(True)
 
+    def test_walkthrough_selects_exact_completed_batch_item_ids(self):
+        ids = ("FIRST", "SECOND", "MiXeD/part:3")
+        items = [{"id": ident, "title": f"Fixture {i}", "instructions": f"Private synthetic brief {i}", "after": []}
+                 for i, ident in enumerate(ids)]
+        item = json.loads(self.cli("batch", input=json.dumps(items).encode()).stdout)
+        run = item["run"]
+        base = git(self.root, "rev-parse", "HEAD")
+        reviewed = self.root.parent / "evidence.md"
+        reviewed.write_text("Reviewed")
+        files = {}
+        for i, ident in enumerate(ids):
+            workspace = item["workspace"]
+            self.assertEqual(workspace["key"], ident)
+            path = Path(workspace["path"])
+            name = f"change-{i}.txt"
+            files[ident] = name
+            (path / name).write_text(f"Fixture change {i}")
+            self.assertEqual(self.cli("verify", run).returncode, 0)
+            self.assertEqual(self.cli("finish", run, "--reviewed", str(reviewed)).returncode, 0)
+            item = json.loads(self.cli("next", run).stdout)
+        self.assertTrue(item["complete"])
+
+        for outcome in item["outcomes"]:
+            ident = outcome["key"]
+            with self.subTest(ident=ident):
+                args = ("report", run, "--ticket", ident)
+                result = self.cli(*args, "--metadata")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                facts = json.loads(result.stdout)
+                self.assertEqual(facts["ticket"], ident)
+                self.assertEqual(facts["basis"], {"base": base, "head": base, "fingerprint": outcome["fingerprint"]})
+                self.assertEqual([change["path"] for change in facts["changes"]], [files[ident]])
+                self.assertNotIn(b"Private synthetic brief", result.stdout)
+
+                result = self.cli(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["basis"], facts["basis"])
+                html = Path(report["path"]).read_text()
+                self.assertIn(f"Change walkthrough · {ident}", html)
+                self.assertIn(files[ident], html)
+                self.assertNotIn("Private synthetic brief", html)
+                for other in files.keys() - {ident}:
+                    self.assertNotIn(files[other], html)
+
+        for invalid in ("first", "mixed/part:3", "../outside", ""):
+            result = self.cli("report", run, "--ticket", invalid, "--metadata")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(b"exact ID", result.stderr)
+        record = self.run.store / "runs" / (run + ".json")
+        state = json.loads(record.read_text())
+        state["outcomes"].append(state["outcomes"][0])
+        record.write_text(json.dumps(state))
+        result = self.cli("report", run, "--ticket", "FIRST", "--metadata")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b"exact ID", result.stderr)
+
     def test_walkthrough_records_local_changes_without_touching_source(self):
         for name in ("rename me", "deleted", "mixed"):
             (self.root / name).write_text(f"private source text for {name}\n")
