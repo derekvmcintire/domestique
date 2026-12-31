@@ -1,7 +1,7 @@
 {
   "name": "domestique",
   "version": "0.2.0",
-  "description": "Select eligible tickets, implement and verify changes in isolated worktrees, and optionally publish draft pull requests.",
+  "description": "Select eligible tickets, implement and verify changes in isolated worktrees, and optionally publish draft or ready-for-review pull requests.",
   "author": {
     "name": "Derek McIntire"
   },

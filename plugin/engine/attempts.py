@@ -9,7 +9,7 @@ CONTROLS = ("base_revision", "criteria", "fixture", "checks", "effective_model",
 GUIDANCE = ("configured_guidance", "supplied_guidance")
 EVIDENCE = ("revision", "source", "observed", "functional_check", "clarifications", "rework",
             "human_acceptance", "active_review_minutes")
-CARD_FIELDS = ("started", "delivered_local", "drafts_published", "skipped", "pending", "items_with_metrics",
+CARD_FIELDS = ("started", "delivered_local", "drafts_published", "ready_prs_published", "skipped", "pending", "items_with_metrics",
                "first_verification", "verification_retries", "clarification_waits", "active_human_seconds")
 
 

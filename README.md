@@ -2,12 +2,12 @@
 
 Give Codex or Claude Code a backlog and let it pick the next ticket whose dependencies are met. Domestique gives each ticket its own Git worktree, so you can keep using your current checkout while the agent implements the change and runs your project’s checks.
 
-You get a worktree path and a summary of what passed and what still needs review. Changes stay local by default, even in a batch. Ask for `--draft` to get a separate draft pull request for each ticket. You decide what merges.
+You get a worktree path and a summary of what passed and what still needs review. Changes stay local by default, even in a batch. Ask for `--draft` to open a draft pull request or `--ready` to send each verified ticket for review. [Set up automated PR review](docs/workflow-reference.md#automatic-pr-review)
 
 ## Install
 
 - Start with a Git repository that has at least one commit, Python 3.9+ and Git 2.30+. For a first run of this early release, try a disposable project.
-- For GitHub queues or draft PRs, you’ll also need Git remote access and an authenticated GitHub CLI (`gh`) that supports `gh api --slurp`.
+- For GitHub queues or PR delivery, you’ll also need Git remote access and an authenticated GitHub CLI (`gh`) that supports `gh api --slurp`.
 
 **Codex** — run in a terminal, then restart the client.
 
@@ -33,7 +33,7 @@ Open the project and run **`$setup-workflow`** in Codex or **`/domestique:setup-
    - Which branch should work start from, and which project documents should the agent follow?
    - Which queue statuses are eligible, and does your repository use optional label filters?
    - Which commands should pass in a fresh worktree?
-   - Should the agent be allowed to open a draft PR when you ask?
+   - Should the agent be allowed to open draft PRs, ready-for-review PRs, or both when you ask?
 3. **You review the proposed files and commands.** Once you approve, Domestique saves `.workflow/config.json`, checks prerequisites and runs a preview. Setup ends before implementation. You can commit the config to share these choices with your team.
 
 Try both tutorials in a disposable seed library project. [Set up your first local ticket](docs/first-local-ticket.md) walks through setup and local delivery. [Evaluate one setup change](docs/evaluate-one-change.md) compares two runs using the same baseline.
@@ -53,6 +53,7 @@ Use these requests in Codex. In Claude Code, use the corresponding `/domestique:
 | `$start-work APP-01 APP-04` | Check the named tickets in order. |
 | `$start-work --count 3` | Work on up to three eligible tickets, one at a time, locally. |
 | `$start-work --until-blocked --draft` | Open one draft PR per completed ticket until no more work is eligible. |
+| `$start-work --ready` | Open a ready-for-review PR for the next eligible ticket. |
 | `$start-work APP-01 --resume --draft` | Reopen earlier local work, verify it and publish a draft. |
 | `$start-work #86 --revise --draft` | Revise an existing Domestique draft. |
 | `$review-work #86` | Get review findings in chat without posting or editing. |
@@ -86,13 +87,14 @@ Setup writes `.workflow/config.json` for you. This example uses a local Markdown
 | `provider`, `backlog` | The work source. Use `markdown` with a backlog path, `github` for issues, `jira` for Jira Cloud, or `none` with an empty path for pasted tasks. |
 | `jira` | [Jira Cloud queue settings](docs/workflow-reference.md#jira-cloud) when `provider` is `jira`. |
 | `github_project` | Optional board URL for the `github` provider. Leave `backlog` empty to use the board. |
-| `base`, `repository` | The starting branch and GitHub `owner/repo`. For GitHub queues or drafts, use the default branch and a repository matching `origin`. |
+| `base`, `repository` | The starting branch and GitHub `owner/repo`. For GitHub queues or PR delivery, use the default branch and a repository matching `origin`. |
 | `documents` | Project files the agent should read, such as coding standards. |
 | `manual_labels`, `blocked_labels` | Optional GitHub or Jira label filters for human or blocked work. Both lists start empty. |
-| `checks` | Commands to run in the ticket worktree, each written as a list of arguments. Review them during setup. A failed check blocks draft delivery. |
+| `checks` | Commands to run in the ticket worktree, each written as a list of arguments. Review them during setup. A failed check blocks PR delivery. |
 | `allow_drafts` | Permits an explicit `--draft` request. Local work remains the default. |
+| `allow_ready_prs` | Permits an explicit `--ready` request. Defaults to false when omitted. |
 | `schema` | Config format version. Use `1`. |
 
 Run `$workflow-doctor` or `/domestique:workflow-doctor` for setup problems, queue health and actionable guidance gaps. For details, see the [queue rules and run recovery guide](docs/workflow-reference.md), [Markdown backlog template](plugin/templates/backlog.md) or [architecture and release checks](docs/architecture.md).
 
-Queue and selected batch runs return an [automatic scorecard](docs/workflow-reference.md#batch-scorecard) covering delivery, verification, clarification waits and observed draft adoption.
+Queue and selected batch runs return an [automatic scorecard](docs/workflow-reference.md#batch-scorecard) covering delivery, verification, clarification waits and observed PR states.

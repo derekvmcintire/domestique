@@ -7,7 +7,7 @@
     {
       "name": "domestique",
       "source": "./plugin",
-      "description": "Select eligible tickets, implement and verify changes in isolated worktrees, and optionally publish draft pull requests."
+      "description": "Select eligible tickets, implement and verify changes in isolated worktrees, and optionally publish draft or ready-for-review pull requests."
     }
   ]
 }

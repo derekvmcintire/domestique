@@ -74,7 +74,7 @@ def discover(root):
                                         or "standards" in p],
                           "manual_labels": [],
                           "blocked_labels": [], "checks": checks,
-                          "allow_drafts": False}}
+                          "allow_drafts": False, "allow_ready_prs": False}}
 
 
 def validate_jira(cfg):
@@ -115,7 +115,7 @@ def validate(root, cfg):
     require(isinstance(cfg, dict), "Configuration must be an object")
     fields = {"schema", "provider", "repository", "base", "backlog", "documents",
               "manual_labels", "blocked_labels", "checks", "allow_drafts"}
-    actual = set(cfg) - {"github_project", "jira"}
+    actual = set(cfg) - {"github_project", "jira", "allow_ready_prs"}
     require(actual == fields, f"Missing or unknown keys: {sorted(fields ^ actual)}")
     require(type(cfg["schema"]) is int and cfg["schema"] == 1, "Unsupported config schema")
     require(cfg["provider"] in ("github", "markdown", "none", "jira"),
@@ -126,6 +126,7 @@ def validate(root, cfg):
         validate_jira(cfg["jira"])
         require(not cfg["backlog"], "Jira requires an empty Markdown backlog path")
     require(type(cfg["allow_drafts"]) is bool, "allow_drafts must be boolean")
+    require(type(cfg.get("allow_ready_prs", False)) is bool, "allow_ready_prs must be boolean")
     for key in ("repository", "base", "backlog"):
         require(isinstance(cfg[key], str), f"{key} must be a string")
     if "github_project" in cfg:
@@ -136,7 +137,7 @@ def validate(root, cfg):
                 "A GitHub Project requires the github provider and an empty backlog path")
     require(cfg["base"] and not cfg["base"].startswith("-"), "Expected a base branch")
     git(root, "check-ref-format", "refs/heads/" + cfg["base"])
-    if cfg["provider"] == "github" or cfg["allow_drafts"]:
+    if cfg["provider"] == "github" or cfg["allow_drafts"] or cfg.get("allow_ready_prs", False):
         require(re.fullmatch(r"[\w.-]+/[\w.-]+", cfg["repository"]), "Use owner/repo")
         for flags in ([], ["--push"]):
             urls = git(root, "remote", "get-url", *flags, "--all", "origin").splitlines()
@@ -189,7 +190,7 @@ def configure(root, proposal, replace):
 
 def doctor(root, cfg):
     tools = {c[0] for c in cfg["checks"]} | {"git"}
-    uses_github = cfg["provider"] == "github" or cfg["allow_drafts"]
+    uses_github = cfg["provider"] == "github" or cfg["allow_drafts"] or cfg.get("allow_ready_prs", False)
     if uses_github:
         tools.add("gh")
     missing = sorted(t for t in tools if not (shutil.which(t) if "/" not in t else (root / t).is_file()))
