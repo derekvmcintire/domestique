@@ -1,20 +1,22 @@
 <p align="center">
-  <img src="resources/domestique_logo1.png"
-       alt="Domestique logo"
-       width="300">
-</p>
-
-<p align="center">
-  <img src="resources/domestique_logo1.png" width="300">
+  <img src="resources/domestique_logo1.png" width="300" alt="">
   <br>
   <img src="resources/domestique-wordmark.svg" width="400" alt="domestique">
 </p>
 
-<span style="font-family: 'Poppins', sans-serif; font-weight: 700; font-size: 40px;">domestique</span>
+**Skip the part of the prompt you write every time.**
 
-Give Codex or Claude Code a backlog and let it pick the next ticket whose dependencies are met. Domestique gives each ticket its own Git worktree, so you can keep using your current checkout while the agent implements the change and runs your project’s checks.
+> Fix #86. Check how the other forms handle validation. Follow our coding standards, add a regression test, run our checks, and review the diff.
 
-You get a worktree path and a summary of what passed and what still needs review. Changes stay local by default, even in a batch. Ask for `--draft` to open a draft pull request or `--ready` to send each verified ticket for review. [Ready-for-review pull requests](docs/workflow-reference.md#ready-for-review-pull-requests)
+With Domestique, that’s **`$start-work #86`** in Codex or **`/domestique:start-work #86`** in Claude Code.
+
+Domestique automates your development workflow. Set up the plugin once per project. For each task, your agent reads your coding standards and follows patterns it finds in your codebase. It makes the change in its own Git worktree, runs your checks, and reviews the diff while you keep coding.
+
+- **Just have a task in mind?** Use `$start-work --task` and paste it into chat.
+- **One feature spans three tickets?** `$start-work #87 #88 #89` works through them in order.
+- **Want to pull from your backlog?** `$start-work` picks the next ticket that’s ready to go.
+
+Changes stay local by default. Add `--draft` to get a draft pull request for each completed ticket.
 
 ## Install
 
@@ -67,12 +69,12 @@ Use these requests in Codex. In Claude Code, use the corresponding `/domestique:
 
 | Request                               | What happens                                                                                                                  |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `$start-work #86`                     | Work on a specific GitHub issue.                                                                                              |
+| `$start-work --task`                  | Paste a task on the following lines or in your next message. Works with or without a backlog.                                 |
 | `$project-brief`                      | Turn a project idea or feature notes into a Markdown brief. Use `/domestique:project-brief` in Claude Code.                   |
 | `$work-breakdown`                     | Turn a reviewed brief and any existing backlog into a proposed ticket queue. Use `/domestique:work-breakdown` in Claude Code. |
 | `$start-work --plan --until-blocked`  | Preview the queue and see why tickets are excluded before creating any worktrees.                                             |
 | `$start-work`                         | Implement the next eligible ticket locally.                                                                                   |
-| `$start-work --task`                  | Paste a task on the following lines or in your next message. Works with or without a backlog.                                 |
-| `$start-work #86`                     | Work on a specific GitHub issue.                                                                                              |
 | `$start-work APP-01 APP-04`           | Check the named tickets in order.                                                                                             |
 | `$start-work --count 3`               | Work on up to three eligible tickets, one at a time, locally.                                                                 |
 | `$start-work --until-blocked --draft` | Open one draft PR per completed ticket until no more work is eligible.                                                        |
