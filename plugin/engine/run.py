@@ -4,12 +4,14 @@ import subprocess
 import uuid
 from dataclasses import asdict
 
-from . import batch, supporting
+from . import batch, stack, supporting
 from . import workspace as ws
 from .github import GitHub
 from .jira import Jira
 from .project import git, require, save
 from .queue import Markdown, Provider, Ticket, select
+from .report import validate_notes
+from .report_review import recommendation
 from .scorecard import Scorecard
 
 IMPLEMENTATION_AGENT = "domestique_implementation"
@@ -51,6 +53,15 @@ class Run:
             require(options["plan"] and not options["ids"], "No queue configured. Start a direct task")
         self.data: dict = {"config": self.cfg, "options": options, "attempted": [], "outcomes": [],
                      "active": None, "id": uuid.uuid4().hex}
+        if options.get("stacked"):
+            require(self.cfg["provider"] != "none" and task_text is None and not task_key,
+                    "Stacked work requires a ticket queue")
+            entries = stack.plan(self.snapshot(options["ids"]), options, ws.branches(self.root), self.cfg["base"])
+            if options["plan"]:
+                return {"stack": entries}
+            require(options["draft"] and not any(entry["blocked"] for entry in entries),
+                    "Stack is blocked. Inspect the ordered --stacked --plan preview")
+            self.data["stack"] = entries
         if task_text is not None:
             if options["plan"]:
                 git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
@@ -146,6 +157,8 @@ class Run:
         direct = data.get("task_key")
         if direct and data["attempted"]:
             return {"complete": True, "outcomes": data["outcomes"]}
+        if data.get("stack") and len(data["outcomes"]) == len(data["stack"]):
+            return {"complete": True, "outcomes": data["outcomes"]}
         ordinary_queue = not (direct or data.get("batch"))
         remote_base = opts["draft"] or (ordinary_queue and self.cfg["provider"] == "github")
         if remote_base and not opts["plan"]:
@@ -153,13 +166,26 @@ class Run:
                 self.delivery.check_repository()
             git(self.root, "fetch", "--no-tags", "origin",
                 "refs/heads/*:refs/remotes/origin/*")
+        entry = None
+        parent_sha = None
+        if data.get("stack"):
+            index = len(data["outcomes"])
+            entry = data["stack"][index]
         if direct:
             ticket = Ticket(direct, "Direct task")
         else:
             tickets = self.snapshot(opts["ids"])
             project_queue = "github_project" in self.cfg or self.cfg["provider"] == "jira"
             outside = "outside project queue" if project_queue else "outside backlog"
-            choices = select(tickets, opts, ws.branches(self.root), data["attempted"], outside)
+            selection = opts
+            if entry:
+                tickets = stack.checked_parents(self.root, self.delivery, data["outcomes"], tickets)
+                selection = {**opts, "ids": [entry["key"]]}
+                if data["outcomes"]:
+                    parent_sha = data["outcomes"][-1]["sha"]
+            choices = select(tickets, selection, ws.branches(self.root), data["attempted"], outside)
+            if entry:
+                require(choices["eligible"], f"Stack stopped before {entry['key']}: {choices['skipped']}")
             if opts["plan"]:
                 return choices
             if not choices["eligible"]:
@@ -188,7 +214,12 @@ class Run:
             base = "refs/remotes/origin/" + self.cfg["base"]
             require(prior and git(self.root, "merge-base", prior["base"], base) == prior["base"],
                     "Local task base is not in the remote base. Reconcile before publishing")
-        task = ws.prepare(self.root, self.cfg, ticket, opts["resume"], prior, remote_base=remote_base)
+        require(not (opts["resume"] and prior and prior.get("base_branch")),
+                "Resume the recorded stacked run in place")
+        task = ws.prepare(self.root, self.cfg, ticket, opts["resume"], prior, remote_base=remote_base,
+                          parent_sha=parent_sha)
+        if entry:
+            task["base_branch"] = entry["base"]
         if opts["resume"] and prior and prior.get("run"):
             supporting.discard(self.store, prior)
         if task_text is not None:
@@ -196,6 +227,8 @@ class Run:
             if reference is not None:
                 instructions["reference"] = reference
             save(self.instructions_path(), instructions)
+        if opts["resume"] and prior and prior.get("delegated"):
+            task["delegated"] = True
         task["run"] = data["id"]
         initial_run = prior.get("metrics_run", prior.get("run")) if opts["resume"] and prior else None
         task["metrics_run"] = initial_run or data["id"]
@@ -231,7 +264,7 @@ class Run:
                 "A newer run has taken over this ticket")
         return task, ws.check_identity(self.root, task)
 
-    def route_implementation(self, risk, worker_available, no_delegate):
+    def route_implementation(self, risk, worker_available, no_delegate, assign=False):
         task, path = self.current()
         route = {"route": "parent", "key": task["key"], "run": task["run"],
                  "workspace": str(path), "base": task["base"]}
@@ -248,6 +281,9 @@ class Run:
             route["reason"] = "The host could not confirm the configured worker or its worktree access."
         else:
             route.update(route="worker", agent=IMPLEMENTATION_AGENT)
+            if assign:
+                task["delegated"] = True
+                self.save()
         return route
 
     def wait(self, need):
@@ -266,6 +302,8 @@ class Run:
 
     def check(self):
         task, path = self.current()
+        require(not task.get("base_branch") or task["phase"] in ("working", "waiting", "verified"),
+                "Reconcile the recorded stack publication with finish")
         task.pop("need", None)
         task["phase"] = "working"
         self.save()
@@ -288,6 +326,8 @@ class Run:
     def conclude(self, reason=""):
         task, _ = self.current()
         if reason:
+            require(not task.get("base_branch") or task["phase"] in ("working", "verified", "waiting"),
+                    "Reconcile the recorded stack publication before skipping")
             supporting.discard(self.store, task)
             task.update(phase="skipped", reason=reason)
         self.save()
@@ -297,12 +337,29 @@ class Run:
         self.scorecard.record(task, task["phase"])
         return task
 
-    def finish(self, evidence, draft, partial):
+    def finish(self, evidence, draft, partial, *, review_notes=None):
         task, path = self.current()
         require(draft == self.data["options"]["draft"], "Delivery mode differs from start")
         require(evidence.strip(), "Supply acceptance evidence after review")
-        require(task["phase"] == "verified" and task["fingerprint"] == ws.fingerprint(path),
-                "Verify the current changes first")
+        recovering = task.get("base_branch") and task["phase"] in ("publishing", "committed", "published")
+        if recovering:
+            require(task["evidence"] == evidence and task["partial"] == partial,
+                    "Retry with the evidence and delivery mode recorded for this stack ticket")
+        else:
+            require(task["phase"] == "verified" and task["fingerprint"] == ws.fingerprint(path),
+                    "Verify the current changes first")
+            require(not task.get("delegated") or review_notes is not None,
+                    "Supply independent review notes for delegated changes")
+            if review_notes is not None:
+                basis = {"base": task["base"], "head": git(path, "rev-parse", "HEAD"),
+                         "fingerprint": task["fingerprint"]}
+                validate_notes(review_notes, basis)
+                in_scope = any(item["status"] != "out of scope" for item in review_notes.get("criteria", []))
+                require("review" in review_notes and in_scope, "Supply independent review and acceptance evidence")
+                verdict, _ = recommendation(review_notes)
+                require(verdict != "Fix first" and not review_notes["review"]["findings"].get("defects"),
+                        "Fix first. Resolve review defects and failed acceptance checks before delivery")
+                require(verdict == "Ship" or partial, "Use partial delivery for deferred review evidence")
         if self.data.get("batch"):
             revision = self.selected_batch().revision(task["key"])
             require(task.get("batch_revision") == revision, "Verify the current selected item first")
@@ -319,6 +376,8 @@ class Run:
             ticket = Ticket(task["key"], "Direct task")
         else:
             tickets = self.snapshot((task["key"],))
+            if self.data.get("stack"):
+                tickets = stack.checked_parents(self.root, self.delivery, self.data["outcomes"], tickets)
             ticket = tickets[task["key"]]
             require(all(tickets[d].done for d in ticket.after), "Dependencies changed during work")
             require(ticket.number == task["number"] and not ticket.manual and not ticket.done
@@ -328,24 +387,29 @@ class Run:
             else:
                 self.delivery.check_repository()
         branch = task["branch"]
-        prior = self.delivery.lookup(branch)
-        remote = ws.remote_sha(self.root, branch)
-        for expected in (task.get("expected_pr"), ticket.pr):
-            require(not expected or (prior and prior["html_url"] == expected), "Different PR now owns ticket")
-        require(not prior or (prior["head"]["sha"] == remote and
-                              self.data["options"]["resume"]), "Unexpected PR or remote head")
-        require(not remote or self.data["options"]["resume"], "Unexpected remote branch")
-        if remote:
-            require(remote == task["start"] or (self.data["options"]["resume"] and
-                    ws.git(path, "merge-base", remote, task["start"]) == remote),
-                    "Remote branch changed")
         if ticket.url:
             title = ticket.key
         elif self.data.get("task_key"):
             title = ticket.title
         else:
             title = f"{ticket.key} {ticket.title}".splitlines()[0][:100].strip()
-        sha = ws.commit(path, task, title)
+        delivery = self.delivery
+        if task.get("base_branch"):
+            delivery = delivery.for_base(task["base_branch"])
+            sha, remote = stack.commit(self.root, delivery, path, task, title, ticket.pr, self.save)
+        else:
+            prior = self.delivery.lookup(branch)
+            remote = ws.remote_sha(self.root, branch)
+            for expected in (task.get("expected_pr"), ticket.pr):
+                require(not expected or (prior and prior["html_url"] == expected), "Different PR now owns ticket")
+            require(not prior or (prior["head"]["sha"] == remote and
+                                  self.data["options"]["resume"]), "Unexpected PR or remote head")
+            require(not remote or self.data["options"]["resume"], "Unexpected remote branch")
+            if remote:
+                require(remote == task["start"] or (self.data["options"]["resume"] and
+                        ws.git(path, "merge-base", remote, task["start"]) == remote),
+                        "Remote branch changed")
+            sha = ws.commit(path, task, title)
         task.update(sha=sha, phase="committed")
         self.save()
         if remote != sha:
@@ -358,11 +422,11 @@ class Run:
             body += f"\n\n{link} #{ticket.number}"
         elif ticket.url:
             body += f"\n\nJira issue [{ticket.key}]({ticket.url})"
-        url = self.delivery.publish(branch, sha, title, body)
+        url = delivery.publish(branch, sha, title, body)
         task.update(phase="published", url=url)
         result = self.conclude()
         try:
-            result["cleanup"] = ws.cleanup(self.root, task, self.delivery)
+            result["cleanup"] = ws.cleanup(self.root, task, delivery)
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             result["cleanup"] = f"Inspect {path}: {exc}"
         self.save()

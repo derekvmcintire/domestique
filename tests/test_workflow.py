@@ -111,6 +111,16 @@ class Queue(unittest.TestCase):
                          ["XX-04"])
         self.assertEqual(select(tickets, opts(), {"aw/xx-01"}, [])["eligible"], ["XX-04"])
 
+    def test_markdown_and_jira_status_exclusions_without_label_filters(self):
+        backlog = BACKLOG.replace("| open |", "| blocked |", 1)
+        backlog = backlog.replace("| Independent | | open |", "| Independent | | in progress |")
+        self.assertEqual(select(rows(backlog), opts("--until-blocked"), set(), [])["eligible"], [])
+        jira = Jira({"jira": JIRA, "manual_labels": [], "blocked_labels": []})
+        items = [jira_issue("DEMO-1", status="1", labels=["topic"]), jira_issue("DEMO-2", status="3")]
+        with patch.object(jira, "api", side_effect=jira_api([{"issues": items, "isLast": True}])):
+            queue = jira.snapshot()
+        self.assertEqual(select(queue, opts("--until-blocked"), set(), [])["eligible"], ["DEMO-1"])
+
     def test_worked_breakdown_resolves_prerequisites_for_markdown_and_github(self):
         example = (PLUGIN / "skills/work-breakdown/references/examples.md").read_text()
         source, proposal = example.split("\n## Tracker proposal\n", maxsplit=1)
@@ -204,7 +214,7 @@ class Queue(unittest.TestCase):
         issues[6]["body"] = "Depends on: #12"
         issues[10]["body"] = "Depends on: #10"
         issues[9]["state"] = "closed"
-        cfg = {**self.cfg, "backlog": "",
+        cfg = {**self.cfg, "backlog": "", "manual_labels": [], "blocked_labels": [],
                "github_project": "https://github.com/users/demo/projects/7"}
         api = GitHub(None, cfg)
         with patch.object(api, "check_repository"), \
@@ -385,6 +395,30 @@ class Repo(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(self.root, {**self.cfg, **override})
 
+    def test_discovered_label_filters_and_existing_project_preferences(self):
+        cfg = self.cfg
+        self.assertEqual((cfg["manual_labels"], cfg["blocked_labels"]), ([], []))
+        issues = [issue(1, labels=[{"name": "needs-owner"}]),
+                  issue(2, labels=[{"name": "on-hold"}]), issue(3, labels=[{"name": "topic"}]),
+                  issue(4, assignees=[{"login": "example"}]), issue(5, body="Depends on: #1")]
+        selection = opts("--until-blocked")
+        queue = github_queue({}, cfg, issues, [])
+        self.assertEqual(select(queue, selection, set(), [])["eligible"], ["XX-01", "XX-02", "XX-03"])
+
+        custom = {**cfg, "manual_labels": ["needs-owner"], "blocked_labels": ["on-hold"]}
+        self.proposal.write_text(json.dumps(custom))
+        configure(self.root, self.proposal, True)
+        saved = discover(self.root)["existing"]
+        self.assertEqual(saved, custom)
+        queue = github_queue({}, saved, issues, [])
+        self.assertEqual(select(queue, selection, set(), [])["eligible"], ["XX-03"])
+        issues[0]["state"] = "closed"
+        queue = github_queue({}, saved, issues, [pull(1, True)])
+        self.assertFalse(queue["XX-01"].done)
+        issues[0]["labels"].append({"name": "verified"})
+        queue = github_queue({}, saved, issues, [])
+        self.assertEqual(select(queue, selection, set(), [])["eligible"], ["XX-03", "XX-05"])
+
     def test_switch_to_project_preserves_existing_configuration(self):
         git(self.root, "remote", "add", "origin", "https://github.com/demo/example.git")
         cfg = {**self.cfg, "provider": "github", "repository": "demo/example", "backlog": "",
@@ -397,6 +431,50 @@ class Repo(unittest.TestCase):
                          {"github_project": "https://example.org/users/demo/projects/7"}):
             with self.assertRaises(ValueError):
                 validate(self.root, {**cfg, **override})
+
+    def test_starter_previews_match_ci_and_register_only_approved_guidance(self):
+        setup = PLUGIN / "skills/setup-workflow"
+        self.assertIn("](references/starter-standards.md)", (setup / "SKILL.md").read_text())
+        examples = (setup / "references/starter-standards.md").read_text()
+        previews = re.findall(r"^```markdown\n(.*?)^```", examples, re.MULTILINE | re.DOTALL)
+        self.assertEqual(len(previews), 2)
+        workflow = self.root / ".github/workflows/checks.yml"
+        workflow.parent.mkdir(parents=True)
+        starter = self.root / "docs/engineering-standards.md"
+        original = read_config(self.root)
+        cases = [[("test", ".", "python -m pytest -q tests", "tests/test_total.py")],
+                 [("api", "api", "python -m pytest -q", "api/tests/test_total.py"),
+                  ("importer", "importer", "python -m unittest discover -s tests", "importer/tests/test_row.py")]]
+        for jobs, preview in zip(cases, previews):
+            lines = ["name: Checks", "on: push", "jobs:"]
+            for job, directory, command, test_path in jobs:
+                lines.extend([f"  {job}:", "    runs-on: ubuntu-latest", "    steps:",
+                              f"      - run: {command}", f"        working-directory: {directory}"])
+                example_test = self.root / test_path
+                example_test.parent.mkdir(exist_ok=True, parents=True)
+                if directory == "importer":
+                    example_test.write_text("import unittest\n\nclass RowTest(unittest.TestCase):\n"
+                                            "    def test_row(self):\n        self.assertEqual(1, 1)\n")
+                else:
+                    example_test.write_text("def test_total():\n    assert sum([2, 3]) == 5\n")
+                self.assertIn(f"`{job}` job", preview)
+                self.assertIn(f"`{command}`", preview)
+                if directory != ".":
+                    rule = next(line for line in preview.splitlines() if f"In `{directory}/`" in line)
+                    self.assertIn(command, rule)
+                    self.assertIn(test_path, rule)
+            workflow.write_text("\n".join(lines) + "\n")
+            relative = str(workflow.relative_to(self.root))
+            self.assertIn(relative, discover(self.root)["ci"])
+            self.assertIn(relative, preview)
+            self.assertFalse(starter.exists())
+            self.assertEqual(read_config(self.root), original)
+        starter.write_text(previews[1])
+        approved = {**original, "documents": [*original["documents"], str(starter.relative_to(self.root))]}
+        self.proposal.write_text(json.dumps(approved))
+        configure(self.root, self.proposal, True)
+        self.assertEqual(read_config(self.root), approved)
+        self.assertEqual(starter.read_text(), previews[1])
 
     def seed_guidance_project(self):
         guide = self.root / "services/sync/docs/guide.md"
@@ -427,6 +505,37 @@ class Repo(unittest.TestCase):
         self.assertEqual(read_config(self.root), cfg)
         self.assertEqual(guide.read_text(), existing + "\n" + rule)
         self.assertEqual(template.read_text(), "# Decision\n")
+
+    def test_optional_setup_walkthrough(self):
+        example = PLUGIN / "skills/setup-workflow/references/setup-choices.md"
+        entry = (example.parent.parent / "SKILL.md").read_text()
+        self.assertIn("](references/setup-choices.md)", entry)
+        guide = self.root / "docs/standards.md"
+        guide.write_text("Use brackets for inventory totals.")
+        backlog = self.root / "docs/backlog.md"
+        backlog.write_text("| Ticket | After | Outcome |\n|---|---|---|\n| SEED-01 | — | Total the packets |\n")
+        (self.root / "tests").mkdir()
+        (self.root / "tests/test_stock.py").write_text("import unittest\n")
+        (self.root / ".workflow/config.json").unlink()
+        recommended = discover(self.root)["suggested"]
+        self.assertEqual(recommended["documents"], ["docs/standards.md"])
+        self.assertEqual(recommended["checks"], [["python3", "-m", "unittest", "discover", "-s", "tests"]])
+        skipped = {**recommended, "provider": "none", "backlog": "", "documents": []}
+        self.assertFalse(skipped["allow_drafts"])
+        self.proposal.write_text(json.dumps(skipped))
+        self.assertEqual(configure(self.root, self.proposal, False), "configured")
+        self.assertEqual(json.loads(self.cli("doctor").stdout)["tickets"], 0)
+        preview = self.cli("start", "--plan", "--task-stdin", input=b"Total the packets")
+        self.assertTrue(json.loads(preview.stdout)["direct"])
+
+        self.proposal.write_text(json.dumps(recommended))
+        configure(self.root, self.proposal, True)
+        saved = discover(self.root)["existing"]
+        self.proposal.write_text(json.dumps(saved))
+        self.assertEqual(configure(self.root, self.proposal, False), "unchanged")
+        self.assertEqual(read_config(self.root), recommended)
+        self.assertEqual(json.loads(self.cli("start", "--plan").stdout)["eligible"], ["SEED-01"])
+        self.assertIn("SEED-01", example.read_text())
 
     def test_doctor_remains_read_only_with_deferred_or_settled_guidance(self):
         guide, template, inventory = self.seed_guidance_project()
@@ -733,6 +842,104 @@ class Repo(unittest.TestCase):
         self.assertIn("Reviewed", body)
         self.assertNotRegex(body, r"Private text|Private tracker reference|Private supporting material|#42|Closes|Refs")
         self.assertFalse(supporting.exists())
+
+    def test_delegated_review_requirement_survives_resume_and_accepts_deferred_manual_check(self):
+        run_id = self.run.begin(opts("XX-01"))["run"]
+        role = Path(".codex/agents/domestique_implementation.toml")
+        (self.root / role).parent.mkdir(parents=True)
+        (self.root / role).write_bytes((PLUGIN.parent / role).read_bytes())
+        result = self.cli("route-implementation", run_id, "--risk", "routine", "--worker-available", "--assign")
+        self.assertEqual(json.loads(result.stdout)["route"], "worker")
+        resumed = json.loads(self.cli("start", "XX-01", "--resume").stdout)
+        current = resumed["run"]
+        self.assertTrue(json.loads(self.cli("verify", current).stdout)["passed"])
+        evidence = self.root.parent / "evidence.md"
+        evidence.write_text("Manual confirmation pending before merge.")
+        finish = ("finish", current, "--reviewed", str(evidence))
+        self.assertIn(b"independent review notes", self.cli(*finish).stderr)
+        notes = self.root.parent / "private.json"
+        notes.write_text(json.dumps({
+            "schema": 1, "basis": json.loads(self.cli("report", current, "--metadata").stdout)["basis"],
+            "purpose": "Review the display", "approach": "Inspect the revised label", "fit": "Matches the spec",
+            "criteria": [{"criterion": "Confirm display", "status": "unverified", "evidence": "Awaiting hardware"}],
+            "review": {"findings": {}, "checks": [], "manual_checks": [
+                {"name": "Inspect the display", "status": "pending", "evidence": "Confirm label before merge"}]},
+        }))
+        self.assertIn(b"partial", self.cli(*finish, "--review-notes", str(notes)).stderr)
+        result = self.cli(*finish, "--review-notes", str(notes), "--partial")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["phase"], "local")
+
+    def test_delegated_review_follows_power_record_into_unchanged_report(self):
+        producer = "def record(actual, target):\n    return {'power': actual}\n"
+        consumer = "def display(sample):\n    return str(sample['power']) + ' W'\n"
+        (self.root / "samples.py").write_text(producer)
+        (self.root / "report.py").write_text(consumer)
+        git(self.root, "add", "samples.py", "report.py")
+        git(self.root, "commit", "-m", "Synthetic report contract")
+        remote = self.root.parent / "drafts.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = self.no_backlog(drafts=True)
+        with patch.object(GitHub, "check_repository"), patch.object(GitHub, "lookup", return_value=None), \
+                patch.object(GitHub, "publish", return_value="https://example.org/pull/1") as publish:
+            runner = Run(self.root, cfg)
+            first = runner.begin(opts("--task-stdin", "--draft"), "Add target to measured power records")
+            task = first["workspace"]
+            worktree = Path(task["path"])
+            role = self.root / ".codex/agents/domestique_implementation.toml"
+            role.parent.mkdir(parents=True)
+            role.write_bytes((PLUGIN.parent / role.relative_to(self.root)).read_bytes())
+            route = runner.route_implementation("routine", True, False, assign=True)
+            self.assertEqual(route["route"], "worker")
+            check_report = ("from samples import record; from report import display; "
+                            "assert display(record(0, 180)) == '0 W'")
+
+            def review(field, value):
+                (worktree / "samples.py").write_text(
+                    f"def record(actual, target):\n    return {{{field!r}: {value}, 'target': target}}\n")
+                git(worktree, "add", "samples.py")
+                self.assertEqual(git(worktree, "diff", "--name-only", "HEAD"), "samples.py")
+                superficial = (f"from samples import record; assert record(180, 180)[{field!r}] == 180; "
+                               "assert record(0, 180)['target'] == 180")
+                subprocess.run([sys.executable, "-B", "-c", superficial], cwd=worktree, check=True)
+                self.assertTrue(runner.check()["passed"])
+                result = subprocess.run([sys.executable, "-B", "-c", check_report], cwd=worktree,
+                                        capture_output=True, check=False)
+                if field != "power":
+                    self.assertIn(b"KeyError: 'power'", result.stderr)
+                elif value != "actual":
+                    self.assertIn(b"AssertionError", result.stderr)
+                status = "failed" if result.returncode else "passed"
+                criterion_status = "unmet" if result.returncode else "met"
+                basis = json.loads(self.cli("report", first["run"], "--metadata").stdout)["basis"]
+                return {"schema": 1, "basis": basis, "purpose": "Display measured power",
+                        "approach": "Pass a zero measurement and a nonzero target into the report",
+                        "fit": "Keep the existing display working when adding target power",
+                        "criteria": [{"criterion": "Display measured watts", "status": criterion_status,
+                                      "evidence": "Expected 0 W"}],
+                        "review": {"findings": {}, "manual_checks": [], "checks": [
+                            {"name": "Existing report", "status": status, "evidence": "Expected 0 W"}]}}
+
+            for field, value in (("power", "target"), ("watts", "actual")):
+                with self.subTest(field=field, value=value):
+                    notes = review(field, value)
+                    self.assertEqual(notes["review"]["checks"][0]["status"], "failed")
+                    with self.assertRaisesRegex(ValueError, "Fix first"):
+                        runner.finish("Reviewed report", True, True, review_notes=notes)
+                    publish.assert_not_called()
+                    self.assertEqual(git(remote, "branch", "--list", task["branch"]), "")
+            passing = review("power", "actual")
+            with self.assertRaisesRegex(ValueError, "independent review notes"):
+                runner.finish("Worker summary", True, False)
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                runner.finish("Old review", True, False, review_notes=notes)
+            self.assertEqual(passing["review"]["checks"][0]["status"], "passed")
+            published = runner.finish("Zero measured watts displayed", True, False, review_notes=passing)
+            publish.assert_called_once()
+            self.assertEqual(git(remote, "rev-parse", task["branch"]), published["sha"])
+            self.assertNotIn("nonzero target", publish.call_args.args[3])
 
     def test_jira_config_local_preview_batch_and_resume(self):
         cfg = {**self.cfg, "provider": "jira", "jira": JIRA, "backlog": ""}
@@ -1215,6 +1422,92 @@ class Repo(unittest.TestCase):
         self.assertEqual(facts["basis"]["head"], outcome["sha"])
         self.assertEqual(facts["pull_request"], fake.pr["html_url"])
         self.assertEqual(facts["commit_count"], 1)
+
+    def test_stacked_drafts_are_incremental_and_interrupted_publication_is_idempotent(self):
+        (self.root / "docs/backlog.md").write_text(
+            "| Ticket | After | Outcome |\n|---|---|---|\n| XX-01 | — | First |\n"
+            "| XX-02 | 01 | Second |\n| XX-03 | 02 | Third |\n")
+        git(self.root, "commit", "-am", "Three dependent changes")
+        initial = git(self.root, "rev-parse", "HEAD")
+        remote = self.root.parent / "stack.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "allow_drafts": True, "repository": "demo/example"}
+        runner = Run(self.root, cfg)
+        ids = ("XX-01", "XX-02", "XX-03")
+        expected_bases = ["main", "aw/xx-01", "aw/xx-02"]
+        heads = [f"aw/{key.lower()}" for key in ids]
+        plan = runner.begin(opts(*ids, "--stacked", "--plan"))
+        self.assertEqual([e["base"] for e in plan["stack"]], expected_bases)
+        self.assertEqual([e["head"] for e in plan["stack"]], heads)
+        self.assertFalse(runner.store.exists())
+        self.assertEqual(branches(self.root), {"main"})
+        bad = runner.begin(opts("XX-02", "XX-01", "--stacked", "--plan"))
+        self.assertIn("needs XX-01", bad["stack"][0]["blocked"])
+        for flags in ((*ids, "--stacked"), ("--until-blocked", "--stacked", "--draft")):
+            with self.assertRaises(ValueError):
+                opts(*flags)
+        with self.assertRaisesRegex(ValueError, "Drafts disabled"):
+            self.run.begin(opts(*ids, "--stacked", "--draft"))
+
+        pulls = {}
+        created = []
+        def api(adapter, path="", *args):
+            if not path:
+                return json.dumps({"full_name": cfg["repository"], "default_branch": "main"})
+            self.assertEqual(path, "/pulls")
+            fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+            branch = fields["head"]
+            self.assertNotIn(branch, pulls)
+            self.assertEqual(fields["draft"], "true")
+            number = len(pulls) + 1
+            pulls[branch] = {"number": number, "html_url": f"https://example.org/pull/{number}",
+                             "state": "open", "draft": True, "base": {"ref": fields["base"]},
+                             "head": {"ref": branch, "sha": git(remote, "rev-parse", branch),
+                                      "repo": {"full_name": cfg["repository"]}}, "body": fields["body"]}
+            created.append(branch)
+            if number == 2:
+                raise RuntimeError("Lost publication response")
+            return "{}"
+
+        with patch.object(GitHub, "api", api), patch.object(GitHub, "pages", side_effect=lambda _: list(pulls.values())):
+            item = runner.begin(opts(*ids, "--stacked", "--draft"))
+            run_id = item["run"]
+            base = initial
+            for index, key in enumerate(ids):
+                task = item["workspace"]
+                path = Path(task["path"])
+                self.assertEqual((task["key"], task["base"], task["base_branch"]), (key, base, expected_bases[index]))
+                (path / key).write_text(key)
+                git(path, "add", key)
+                self.assertTrue(runner.check()["passed"])
+                if index == 1:
+                    with self.assertRaisesRegex(RuntimeError, "Lost publication response"):
+                        runner.finish("Increment verified", True, False)
+                    runner = Run(self.root, cfg)
+                    runner.load(run_id)
+                    self.assertEqual(len(runner.data["outcomes"]), 1)
+                    self.assertEqual(runner.data["active"]["phase"], "committed")
+                    self.assertTrue(path.is_dir())
+                    pulls[task["branch"]]["base"]["ref"] = "main"
+                    with self.assertRaisesRegex(ValueError, "Conflicting"):
+                        runner.finish("Increment verified", True, False)
+                    pulls[task["branch"]]["base"]["ref"] = expected_bases[index]
+                outcome = runner.finish("Increment verified", True, False)
+                sha = outcome["sha"]
+                self.assertEqual(git(remote, "rev-parse", sha + "^"), base)
+                self.assertEqual(git(remote, "diff", "--name-only", base, sha), key)
+                self.assertEqual(pulls[task["branch"]]["base"]["ref"], expected_bases[index])
+                if index == 0:
+                    ordinary = self.run.begin(opts("XX-02", "--plan"))
+                    self.assertEqual(ordinary["skipped"]["XX-02"], "needs XX-01")
+                base = sha
+                item = runner.pick()
+        self.assertTrue(item["complete"])
+        self.assertEqual(created, heads)
+        self.assertEqual([t["url"] for t in item["outcomes"]], [pulls[h]["html_url"] for h in heads])
+        self.assertEqual(git(remote, "rev-parse", "main"), initial)
 
     def test_publish(self):
         self.publish()

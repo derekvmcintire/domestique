@@ -138,6 +138,10 @@ class GitHub:
         require(not has_next_page, "Incomplete GitHub Project pagination")
         return members, priorities
 
+    def for_base(self, base):
+        """Bind PR lookup and publication to one expected target branch."""
+        return GitHub(self.root, {**self.cfg, "base": base})
+
     def lookup(self, branch):
         owner = self.repo.split("/")[0]
         prs = [p for p in self.pages(f"/pulls?state=all&head={owner}:{branch}&per_page=100")

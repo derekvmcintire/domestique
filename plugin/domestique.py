@@ -8,6 +8,7 @@ from pathlib import Path
 
 from engine import VERSION
 from engine.attempts import compare_attempts
+from engine.merge_preview import preview as preview_merges
 from engine.project import configure, discover, doctor, git, read_config, require
 from engine.queue import KEY
 from engine.report import report
@@ -26,6 +27,9 @@ def parser():
     setup.add_argument("proposal", type=Path)
     setup.add_argument("--replace", action="store_true")
     sub.add_parser("doctor")
+    merges = sub.add_parser("preview-merges", allow_abbrev=False)
+    merges.add_argument("numbers", nargs="+", type=int, help="Explicit GitHub PR numbers")
+    merges.add_argument("--after", action="append", default=[], metavar="PR:PREREQUISITE")
     context = sub.add_parser("context", allow_abbrev=False)
     context.add_argument("run")
     material = context.add_mutually_exclusive_group()
@@ -42,6 +46,7 @@ def parser():
     walkthrough.add_argument("--output", type=Path, help="New HTML file outside the repository")
     start = sub.add_parser("start", allow_abbrev=False)
     start.add_argument("ids", nargs="*")
+    start.add_argument("--stacked", action="store_true", help="Chain these ordered ticket drafts")
     direct = start.add_mutually_exclusive_group()
     direct.add_argument("--task-stdin", action="store_true", help="Read one direct task from stdin")
     direct.add_argument("--item-stdin", action="store_true", help="Read one selected item as JSON from stdin")
@@ -76,11 +81,13 @@ def parser():
                            type=Path)
             s.add_argument("--draft", action="store_true")
             s.add_argument("--partial", action="store_true")
+            s.add_argument("--review-notes", type=Path, help="Private revision-bound review JSON for delegated work")
         if name == "route-implementation":
             s.add_argument("--risk", required=True, choices=("routine", "high"))
             s.add_argument("--worker-available", action="store_true",
                            help="The host confirmed the configured Codex worker is usable")
             s.add_argument("--no-delegate", action="store_true")
+            s.add_argument("--assign", action="store_true", help="Record the review requirement for a worker handoff")
     return p
 
 
@@ -94,7 +101,10 @@ def options(args):
     require(not ids or not (args.count or args.until_blocked or args.next),
             "Choose named tickets or automatic selection")
     require(not (args.resume or args.revise) or len(ids) == 1, "Resume one named ticket")
-    return {"ids": ids, "draft": args.draft, "plan": args.plan, "revise": args.revise,
+    if args.stacked:
+        require(len(ids) >= 2 and len(set(ids)) == len(ids) and not (args.resume or args.revise)
+                and (args.draft or args.plan), "Stacked work needs ordered distinct tickets and --plan or --draft")
+    return {"ids": ids, "stacked": args.stacked, "draft": args.draft, "plan": args.plan, "revise": args.revise,
             "resume": args.resume or args.revise,
             "limit": None if args.until_blocked else (args.count or len(ids) or 1)}
 
@@ -128,6 +138,8 @@ def execute(args):
     if args.action == "report":
         return report(root, args)
     cfg = read_config(root)
+    if args.action == "preview-merges":
+        return preview_merges(root, cfg, args.numbers, args.after)
     runner = Run(root, cfg)
     if args.action == "doctor":
         return {**doctor(root, cfg), "provider": cfg["provider"],
@@ -162,7 +174,7 @@ def execute(args):
     if args.action == "status":
         return runner.data
     if args.action == "route-implementation":
-        return runner.route_implementation(args.risk, args.worker_available, args.no_delegate)
+        return runner.route_implementation(args.risk, args.worker_available, args.no_delegate, args.assign)
     if args.action == "batch-item":
         return runner.batch_item(args.id)
     if args.action == "task":
@@ -178,7 +190,8 @@ def execute(args):
         return runner.conclude(args.reason)
     if args.action == "verify":
         return runner.check()
-    return runner.finish(args.reviewed.read_text(), args.draft, args.partial)
+    notes = json.loads(args.review_notes.read_text(encoding="utf-8")) if args.review_notes else None
+    return runner.finish(args.reviewed.read_text(), args.draft, args.partial, review_notes=notes)
 
 
 if __name__ == "__main__":

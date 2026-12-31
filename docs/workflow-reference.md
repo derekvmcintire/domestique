@@ -8,9 +8,11 @@ Review the proposed Markdown backlog rows, GitHub issue drafts or self-contained
 
 ## Queue rules
 
-- **Markdown.** Give each row a unique key, prerequisites and an outcome. Use full dependency keys or comma-separated numbers with the same prefix. References and status are optional. Mark accepted work `done` in the original checkout to unblock its dependents. See the [backlog template](../plugin/templates/backlog.md).
-- **GitHub Issues.** Prefix an issue title with a key such as `[APP-01]` to match a Markdown backlog row. When a backlog is configured, its order guides automatic selection. Otherwise, issues are considered by ascending number. You can also request a specific issue by number.
+- **Markdown.** Give each row a unique key, prerequisites and an outcome. Use full dependency keys or comma-separated numbers with the same prefix. References and status are optional. Rows marked `blocked`, `in progress` or `manual` stay out of automatic selection. Mark accepted work `done` in the original checkout to unblock its dependents. See the [backlog template](../plugin/templates/backlog.md).
+- **GitHub Issues.** Prefix an issue title with a key such as `[APP-01]` to match a Markdown backlog row. When a backlog is configured, its order guides automatic selection. Otherwise, issues are considered by ascending number. Without a Project, the queue uses open/closed state, assignment, dependency and completion evidence, and existing branches and PRs. An open issue with an unrelated label remains eligible when those checks pass. You can also request a specific issue by number.
 - **GitHub Projects.** Set `provider` to `github`, leave `backlog` empty and set `github_project` to a user or organization board URL ending in `/projects/NUMBER`. Your `gh` session needs read access to the board. Automatic selection takes unarchived repository issues in `Todo`, following the board’s Priority option order. Unset priorities go last, and issue number breaks ties.
+
+New setups start with empty manual and blocking label lists. If the repository uses labels for those roles, you can select the relevant names during setup. Rerunning setup preserves configured filters until you choose to edit or clear them.
 
 ### Why a ticket might be skipped
 
@@ -49,6 +51,20 @@ Set `provider` to `jira`, leave `backlog` empty, and omit `github_project`. Add 
 - A local pasted task starts from the configured local base and works offline, even in a project with a GitHub queue. Each new start gets its own ID. Domestique stores the text privately in the common Git directory.
 - For a user-selected list, use `$start-work --batch` in Codex or `/domestique:start-work --batch` in Claude Code. Paste the list or use `--batch file PATH`. [Selected batches](../plugin/skills/start-work/references/selected-batches.md) support preview, stable item IDs, dependencies, and review of revised lists in the same local run.
 - Use `$review-work RUN` to review a pasted task by run ID. For a draft, the same repository, branch, review and check requirements apply as for tickets. A pasted task gets the PR title “Direct task”.
+
+## Ordered draft stacks
+
+Preview the head and base branches with `$start-work APP-01 APP-02 APP-03 --stacked --plan`. Publish with `--stacked --draft` when draft delivery is enabled. For a project based on `main`, the proposed targets are:
+
+| Head | PR base |
+|---|---|
+| `aw/app-01` | `main` |
+| `aw/app-02` | `aw/app-01` |
+| `aw/app-03` | `aw/app-02` |
+
+Each subsequent worktree starts at its parent's recorded published head. Its review and checks cover the incremental change. Within this explicitly ordered group, an earlier fully delivered draft can satisfy an internal dependency. External prerequisites retain their normal completion requirements. A blocked or changed parent stops the chain.
+
+Keep the run ID and reviewed evidence for each item until delivery is confirmed. On interruption inspect `status RUN` for prior draft URLs, base branches, heads and the active worktree. If a commit or push may have succeeded, compare the recorded revisions and retry `finish RUN --reviewed FILE --draft` in the same run with the original evidence. Matching publication is reused. An unexpected head, target or PR stops recovery. Use `next RUN` after each confirmed draft. The maintainer takes over the published stack for any restacking, retargeting or merging.
 
 ## Offline walkthroughs
 
@@ -108,6 +124,18 @@ Finding groups are `defects`, `suggestions`, `coverage_gaps` and `unknowns`. Eac
 
 The report recommends **Fix first** for blocker or high-severity confirmed defects, unmet criteria or checks that show a product failure. Otherwise it recommends **Verify further** for missing acceptance evidence, coverage gaps, unknowns or outstanding checks. **Ship** requires evidence that every in-scope criterion was met. A report without structured review evidence shows that a recommendation is unavailable.
 
+## Preview a merge order
+
+Ask `$review-work` to preview a specific list of open PRs against their common target. Or run the following from the configured checkout using the installed CLI path:
+
+```sh
+python3 "$DM" preview-merges 12 18 23 --after 18:12
+```
+
+This example requires PR 12 before PR 18. The preview reads the selected PRs from the GitHub origin, records the target and head SHAs, and fetches their refs into a disposable repository. Changed or unavailable refs yield an unavailable comparison. Head ancestry and linked tickets in the configured GitHub queue on its base branch supply ordering constraints. For other trackers, PR-body declarations or dependencies known to the maintainer, supply each additional edge with `--after PR:PREREQUISITE`. Resolve outstanding prerequisites outside the selection before using an order.
+
+The tool tests up to 24 dependency-compatible orders, preferring the selection order. For each order it starts at the recorded target and performs cumulative Git merges. A failed merge with unmerged entries records the first conflicting PR and its paths. `recommended` contains the first clean order when one exists. `exhaustive: false` means more orders remain untested. The result describes Git's built-in merge behavior at those revisions. Integration tests, repository-specific merge drivers, merge queues and remote branch protection require separate evidence.
+
 ## Inspect or recover a run
 
 Run the engine from the original checkout. In these examples, `DM` is the absolute path to the clone’s `plugin/domestique.py`, and `RUN` is the run ID reported by the agent.
@@ -136,7 +164,7 @@ Install the [project agent definition](../.codex/agents/domestique_implementatio
 
 Run `$start-work --until-blocked --draft` to use the configured agent for eligible routine implementation and publish drafts after parent verification. The same routing applies to local work and individual tickets, such as `$start-work '#42' --draft`. Add `--no-delegate` to keep the whole invocation on the parent. Plan requests stop after preview.
 
-The parent resolves scope, checks ownership, and confirms that the host can start the project role with the configured model and effort in the recorded worktree. The worker edits that worktree and runs focused checks. The parent waits for the worker, verifies the result and handles delivery. High-risk work and unresolved decisions stay on the parent. Clients without the project role, configured model or worktree access continue on the parent and report the reason. This includes sandboxes that deny the worker writes under the common Git directory where Domestique keeps its worktrees.
+The parent resolves scope, checks ownership, and confirms that the host can start the project role with the configured model and effort in the recorded worktree. The worker edits that worktree and runs focused checks. With `route-implementation --assign`, selecting a worker records the independent review requirement for this worktree. The parent verifies the result and checks the diff, including its effect on unchanged consumers. It supplies revision-bound review JSON with `finish --review-notes FILE` alongside the public evidence. A failed review prevents delivery and the requirement follows the worktree on resume. High-risk work and unresolved decisions stay on the parent. Clients without the project role, configured model or worktree access continue on the parent and report the reason. This includes sandboxes that deny the worker writes under the common Git directory where Domestique keeps its worktrees.
 
 ### Implementation handoff examples
 
@@ -190,3 +218,5 @@ The scorecard separates published drafts from their observed adoption. It report
 The local event files under `domestique/metrics` in the common Git directory record only identifiers, timestamps and structured outcomes. Batch previews leave those files untouched. Historical manual evaluation files remain where they were saved.
 
 For a read-only comparison of explicitly selected local records, see [Compare saved attempts](compare-saved-attempts.md).
+
+The [pre-run usage preview proposal](pre-run-usage-preview.md) shows how a host could pair the scope preview and final scorecard with separately sourced usage and allowance observations.

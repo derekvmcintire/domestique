@@ -36,7 +36,7 @@ def check_identity(root, task):
     return path
 
 
-def prepare(root, cfg, ticket, resume, prior, *, remote_base):
+def prepare(root, cfg, ticket, resume, prior, *, remote_base, parent_sha=None):
     branch = ticket.branch
     path = common(root) / "domestique" / "trees" / branch.split("/")[1]
     registered = worktrees(root).get(branch)
@@ -55,7 +55,7 @@ def prepare(root, cfg, ticket, resume, prior, *, remote_base):
         require(not registered and branch not in branches(root) and not path.exists(),
                 "Existing work detected. Inspect before resuming")
         namespace = "refs/remotes/origin/" if remote_base else "refs/heads/"
-        base_sha = git(root, "rev-parse", "--verify", namespace + cfg["base"])
+        base_sha = parent_sha or git(root, "rev-parse", "--verify", namespace + cfg["base"])
         git(root, "worktree", "add", "-b", branch, str(path), base_sha)
     return {"key": ticket.key, "number": ticket.number, "branch": branch,
             "path": str(path), "phase": "working", "created": not resume,
@@ -109,14 +109,18 @@ def remote_sha(root, branch):
     return refs.split()[0] if refs else ""
 
 
-def commit(path, task, title):
+def staged_tree(path, task):
     require(not git(path, "diff", "--name-only") and
             not git(path, "ls-files", "--others", "--exclude-standard"),
             "Inspect unstaged and untracked files before draft delivery")
     require(git(path, "rev-parse", "HEAD") == task["start"], "Unexpected commit during work")
-    tree = git(path, "write-tree")
+    git(path, "diff", "--cached", "--check")
+    return git(path, "write-tree")
+
+
+def commit(path, task, title):
+    tree = staged_tree(path, task)
     if git(path, "diff", "--cached", "--name-only"):
-        git(path, "diff", "--cached", "--check")
         git(path, "commit", "-m", title)
     sha = git(path, "rev-parse", "HEAD")
     require(sha != task["base"] and git(path, "rev-parse", "HEAD^{tree}") == tree
