@@ -2,7 +2,7 @@
 
 Give Codex or Claude Code a backlog and let it pick the next ticket whose dependencies are met. Domestique gives each ticket its own Git worktree, so you can keep using your current checkout while the agent implements the change and runs your project’s checks.
 
-You get a worktree path and a summary of what passed and what still needs review. Changes stay local by default, even in a batch. Ask for `--draft` to open a draft pull request or `--ready` to send each verified ticket for review. [Set up automated PR review](docs/workflow-reference.md#automatic-pr-review)
+You get a worktree path and a summary of what passed and what still needs review. Changes stay local by default, even in a batch. Ask for `--draft` to open a draft pull request or `--ready` to send each verified ticket for review. [Ready-for-review pull requests](docs/workflow-reference.md#ready-for-review-pull-requests)
 
 ## Install
 
