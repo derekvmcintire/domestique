@@ -1038,6 +1038,62 @@ class Repo(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Conflicting"):
                 runner.delivery.lookup(branch, draft=False)
 
+    def test_publication_refuses_tree_changes_and_preserves_local_work(self):
+        remote = self.root.parent / "delivery.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "allow_ready_prs": True, "repository": "demo/example"}
+        runner = Run(self.root, cfg)
+        with patch.object(GitHub, "check_repository"), \
+                patch.object(GitHub, "lookup", return_value=None) as lookup, \
+                patch.object(GitHub, "publish") as publish, \
+                patch("engine.workspace.cleanup") as cleanup:
+            started = runner.begin(opts("XX-01", "--ready"))
+            task = started["workspace"]
+            path = Path(task["path"])
+            change = path / "change"
+
+            def stage(contents):
+                change.write_text(contents)
+                git(path, "add", "change")
+
+            stage("Verified contents")
+            change.write_text("Unstaged contents")
+            with self.assertRaisesRegex(ValueError, "Inspect unstaged"):
+                runner.check()
+            stage("Verified contents")
+            self.assertTrue(runner.check()["passed"])
+            runner = Run(self.root, cfg)
+            runner.load(started["run"])
+
+            def refresh_lookup(branch, *, draft):
+                stage("Newly staged contents")
+
+            lookup.side_effect = refresh_lookup
+            with self.assertRaisesRegex(ValueError, "Staged tree differs from verification"):
+                runner.finish("Reviewed", False, False, ready=True)
+            self.assertEqual(git(path, "rev-parse", "HEAD"), task["start"])
+            self.assertEqual(git(path, "show", ":change"), "Newly staged contents")
+            self.assertEqual(git(remote, "branch", "--list", task["branch"]), "")
+
+            stage("Verified contents")
+            lookup.side_effect = None
+
+            def commit_with_changed_tree(root, *args, **kwargs):
+                if args[0] == "commit":
+                    stage("Different commit contents")
+                return git(root, *args, **kwargs)
+
+            with patch("engine.workspace.git", side_effect=commit_with_changed_tree), \
+                    self.assertRaisesRegex(ValueError, "Commit tree differs from verification"):
+                runner.finish("Reviewed", False, False, ready=True)
+            self.assertNotEqual(git(path, "rev-parse", "HEAD"), task["start"])
+            self.assertEqual(git(path, "show", "HEAD:change"), "Different commit contents")
+            self.assertEqual(git(remote, "branch", "--list", task["branch"]), "")
+            publish.assert_not_called()
+            cleanup.assert_not_called()
+
     def test_direct_task_draft_uses_delivery_without_closing_reference(self):
         remote = self.root.parent / "direct.git"
         git(self.root, "init", "--bare", str(remote))

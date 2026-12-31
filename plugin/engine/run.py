@@ -342,7 +342,12 @@ class Run:
         passed = False
         try:
             checked = task.copy()
-            results = ws.verify(path, checked, self.cfg["checks"])
+            options = self.data["options"]
+            bind_tree = not task.get("base_branch") and (options["draft"] or options.get("ready", False))
+            if bind_tree:
+                results = ws.verify(path, checked, self.cfg["checks"], bind_tree=True)
+            else:
+                results = ws.verify(path, checked, self.cfg["checks"])
             updates = {field: value for field, value in checked.items() if task.get(field) != value}
             with self.locked_current() as (current, _):
                 require(current.get("verification_attempt") == attempt,
