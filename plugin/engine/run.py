@@ -2,6 +2,7 @@
 import json
 import subprocess
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict
 
 from . import batch, stack, supporting
@@ -112,11 +113,13 @@ class Run:
             return overview
         require(not active_changed or accept_active, "Review and accept the changed active item first")
         if active_changed:
-            task, _ = self.current()
-            supporting.discard(self.store, task)
-        if not updating:
-            git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
-        save(batch_source.path, reviewed)
+            with self.locked_current() as (task, _):
+                supporting.discard(self.store, task)
+                save(batch_source.path, reviewed)
+        else:
+            if not updating:
+                git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
+            save(batch_source.path, reviewed)
         self.provider = batch_source
         if updating:
             return overview
@@ -198,6 +201,13 @@ class Run:
                 return {"complete": True, "outcomes": data["outcomes"], **choices,
                         "scorecard": self.scorecard.summarize(data, tickets, pull_states)}
             ticket = tickets[choices["eligible"][0]]
+        with ws.ticket_lock(self.store, ticket.branch):
+            return self._claim(ticket, remote_base, publishing, entry, parent_sha, task_text, reference)
+
+    def _claim(self, ticket, remote_base, publishing, entry, parent_sha, task_text, reference):
+        data = self.data
+        opts = data["options"]
+        direct = data.get("task_key")
         record = self.store / (ticket.branch.split("/")[1] + ".json")
         prior = json.loads(record.read_text()) if record.is_file() else None
         expected_pr = ticket.pr
@@ -247,14 +257,15 @@ class Run:
                 "draft": opts["draft"], "ready": opts.get("ready", False), "documents": self.cfg["documents"]}
 
     def context(self, *, temporary=False, discard=False):
+        if temporary or discard:
+            with self.locked_current() as (task, _):
+                if temporary:
+                    require(task["phase"] in ("working", "waiting", "verified"),
+                            "Reconcile delivery before reading supporting material")
+                    return {"path": str(supporting.temporary(self.store, task))}
+                supporting.discard(self.store, task)
+                return {"discarded": True}
         task, _ = self.current()
-        if temporary:
-            require(task["phase"] in ("working", "waiting", "verified"),
-                    "Reconcile delivery before reading supporting material")
-            return {"path": str(supporting.temporary(self.store, task))}
-        if discard:
-            supporting.discard(self.store, task)
-            return {"discarded": True}
         workspace = {key: task[key] for key in ("key", "number", "branch", "path", "base", "start", "phase")}
         if "need" in task:
             workspace["need"] = task["need"]
@@ -268,6 +279,20 @@ class Run:
         require(json.loads(record.read_text())["run"] == self.data["id"],
                 "A newer run has taken over this ticket")
         return task, ws.check_identity(self.root, task)
+
+    @contextmanager
+    def locked_current(self):
+        task = self.data["active"]
+        require(task, "No active ticket")
+        branch = task["branch"]
+        with ws.ticket_lock(self.store, branch):
+            self.load(self.data["id"])
+            current = self.data["active"]
+            require(current and current["branch"] == branch, "The active ticket has changed")
+            task.clear()
+            task.update(current)
+            self.data["active"] = task
+            yield self.current()
 
     def route_implementation(self, risk, worker_available, no_delegate, assign=False):
         task, path = self.current()
@@ -287,49 +312,63 @@ class Run:
         else:
             route.update(route="worker", agent=IMPLEMENTATION_AGENT)
             if assign:
-                task["delegated"] = True
-                self.save()
+                with self.locked_current() as (current, _):
+                    require(current["phase"] == "working", "The current phase requires the parent")
+                    current["delegated"] = True
+                    self.save()
         return route
 
     def wait(self, need):
         """Keep a ticket active across turns without storing the user's question or answer."""
-        task, _ = self.current()
-        require(task["phase"] in ("working", "verified", "waiting"),
-                "Reconcile delivery before requesting input")
-        already_waiting = task["phase"] == "waiting"
-        task.update(phase="waiting", need=need)
-        task.pop("fingerprint", None)
-        task.pop("results", None)
-        self.save()
-        if not already_waiting:
-            self.scorecard.record(task, "wait")
-        return {"run": self.data["id"], "key": task["key"], "phase": task["phase"], "need": need}
+        with self.locked_current() as (task, _):
+            require(task["phase"] in ("working", "verified", "waiting"),
+                    "Reconcile delivery before requesting input")
+            already_waiting = task["phase"] == "waiting"
+            task.update(phase="waiting", need=need)
+            task.pop("fingerprint", None)
+            task.pop("results", None)
+            task.pop("verification_attempt", None)
+            self.save()
+            if not already_waiting:
+                self.scorecard.record(task, "wait")
+            return {"run": self.data["id"], "key": task["key"], "phase": task["phase"], "need": need}
 
     def check(self):
-        task, path = self.current()
-        require(not task.get("base_branch") or task["phase"] in ("working", "waiting", "verified"),
-                "Reconcile the recorded stack publication with finish")
-        task.pop("need", None)
-        task["phase"] = "working"
-        self.save()
-        source = self.selected_batch() if self.data.get("batch") else None
-        revision = source.revision(task["key"]) if source else None
         attempt = uuid.uuid4().hex
-        self.scorecard.record(task, "verify", attempt)
+        with self.locked_current() as (task, path):
+            require(not task.get("base_branch") or task["phase"] in ("working", "waiting", "verified"),
+                    "Reconcile the recorded stack publication with finish")
+            task.pop("need", None)
+            task.update(phase="working", verification_attempt=attempt)
+            self.save()
+            source = self.selected_batch() if self.data.get("batch") else None
+            revision = source.revision(task["key"]) if source else None
+            self.scorecard.record(task, "verify", attempt)
+
         passed = False
         try:
-            results = ws.verify(path, task, self.cfg["checks"])
-            if source and results["passed"]:
-                require(revision == source.revision(task["key"]), "Selected item changed during verification")
-                task["batch_revision"] = revision
-            self.save()
-            passed = results["passed"]
-            return results
+            checked = task.copy()
+            results = ws.verify(path, checked, self.cfg["checks"])
+            updates = {field: value for field, value in checked.items() if task.get(field) != value}
+            with self.locked_current() as (current, _):
+                require(current.get("verification_attempt") == attempt,
+                        "Verification was superseded. Verify the current changes again")
+                if source and results["passed"]:
+                    require(revision == source.revision(task["key"]), "Selected item changed during verification")
+                    current["batch_revision"] = revision
+                current.update(updates)
+                current.pop("verification_attempt")
+                self.save()
+                passed = results["passed"]
+                return results
         finally:
             self.scorecard.record(task, "passed" if passed else "failed", attempt)
 
     def conclude(self, reason=""):
-        task, _ = self.current()
+        with self.locked_current() as (task, _):
+            return self._conclude(task, reason)
+
+    def _conclude(self, task, reason=""):
         if reason:
             require(not task.get("base_branch") or task["phase"] in ("working", "verified", "waiting"),
                     "Reconcile the recorded stack publication before skipping")
@@ -343,7 +382,10 @@ class Run:
         return task
 
     def finish(self, evidence, draft, partial, *, ready=False, review_notes=None):
-        task, path = self.current()
+        with self.locked_current() as (task, path):
+            return self._finish(task, path, evidence, draft, partial, ready=ready, review_notes=review_notes)
+
+    def _finish(self, task, path, evidence, draft, partial, *, ready, review_notes):
         options = self.data["options"]
         require(draft == options["draft"] and ready == options.get("ready", False),
                 "Delivery mode differs from start")
@@ -374,7 +416,7 @@ class Run:
         task.update(evidence=evidence, partial=partial)
         if not (draft or ready):
             task["phase"] = "local"
-            return self.conclude()
+            return self._conclude(task)
         require(self.cfg["allow_drafts"] if draft else self.cfg.get("allow_ready_prs"), "Publishing is disabled")
         if self.delivery is None:
             raise ValueError("Current provider cannot publish")
@@ -431,7 +473,7 @@ class Run:
             body += f"\n\nJira issue [{ticket.key}]({ticket.url})"
         url = delivery.publish(branch, sha, title, body, draft=draft)
         task.update(phase="published", url=url, ready=ready)
-        result = self.conclude()
+        result = self._conclude(task)
         try:
             result["cleanup"] = ws.cleanup(self.root, task, delivery)
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:

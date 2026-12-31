@@ -6,14 +6,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.client import IncompleteRead
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugin"
 sys.path.insert(0, str(PLUGIN))
 from domestique import options, parser
+from engine import workspace
 from engine.github import GitHub, update_body
 from engine.jira import Jira, JiraError
 from engine.project import configure, discover, git, read_config, validate
@@ -1474,6 +1477,87 @@ class Repo(unittest.TestCase):
         self.assertEqual(invalid.returncode, 2)
         self.assertNotIn(b"private malformed source", invalid.stderr)
         self.assertFalse(self.run.store.exists())
+
+    def test_resumed_worktree_rejects_an_outdated_verification_result(self):
+        started = self.run.begin(opts("XX-01"))
+        task = started["workspace"]
+        path = Path(task["path"])
+        (path / "change").write_text("Preserve this edit")
+        entered, release = Event(), Event()
+        verify = workspace.verify
+
+        def paused_verify(*args):
+            entered.set()
+            if not release.wait(20):
+                raise RuntimeError("Verification was not released")
+            return verify(*args)
+
+        with patch.object(workspace, "verify", side_effect=paused_verify), ThreadPoolExecutor(1) as pool:
+            future = pool.submit(self.run.check)
+            try:
+                self.assertTrue(entered.wait(20))
+                successor = self.cli("start", "XX-01", "--resume")
+                self.assertEqual(successor.returncode, 0, successor.stderr)
+                new_run = json.loads(successor.stdout)["run"]
+            finally:
+                release.set()
+            with self.assertRaisesRegex(ValueError, "A newer run has taken over"):
+                future.result(timeout=20)
+
+        prior_status = json.loads(self.cli("status", started["run"]).stdout)
+        self.assertEqual(prior_status["active"]["phase"], "working")
+        current = self.cli("context", new_run)
+        self.assertEqual(current.returncode, 0, current.stderr)
+        self.assertEqual(json.loads(current.stdout)["workspace"]["phase"], "working")
+        self.assertEqual((path / "change").read_text(), "Preserve this edit")
+        verified = self.cli("verify", new_run)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_resume_cannot_take_ownership_during_delivery(self):
+        remote = self.root.parent / "delivery.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "allow_drafts": True, "repository": "demo/example"}
+        runner = Run(self.root, cfg)
+        entered, release = Event(), Event()
+
+        def paused_lookup(branch, *, draft):
+            entered.set()
+            if not release.wait(20):
+                raise RuntimeError("Delivery was not released")
+            raise ValueError("Synthetic interrupted lookup")
+
+        with patch.object(GitHub, "check_repository"), \
+                patch.object(GitHub, "lookup", side_effect=paused_lookup), \
+                patch.object(GitHub, "publish") as publish, \
+                patch.object(workspace, "cleanup") as cleanup, ThreadPoolExecutor(1) as pool:
+            started = runner.begin(opts("XX-01", "--draft"))
+            task = started["workspace"]
+            path = Path(task["path"])
+            (path / "change").write_text("Preserve this staged edit")
+            git(path, "add", "change")
+            self.assertTrue(runner.check()["passed"])
+            future = pool.submit(runner.finish, "Reviewed", True, False)
+            try:
+                self.assertTrue(entered.wait(20))
+                blocked = self.cli("start", "XX-01", "--resume")
+                self.assertEqual(blocked.returncode, 2, blocked.stderr)
+                self.assertIn(b"another operation may be in progress", blocked.stderr)
+                independent = self.cli("start", "XX-04")
+                self.assertEqual(independent.returncode, 0, independent.stderr)
+            finally:
+                release.set()
+            with self.assertRaisesRegex(ValueError, "Synthetic interrupted lookup"):
+                future.result(timeout=20)
+            successor = self.cli("start", "XX-01", "--resume")
+            self.assertEqual(successor.returncode, 0, successor.stderr)
+            with self.assertRaisesRegex(ValueError, "A newer run has taken over"):
+                runner.finish("Reviewed", True, False)
+            self.assertEqual(git(path, "show", ":change"), "Preserve this staged edit")
+            self.assertEqual(git(remote, "branch", "--list", task["branch"]), "")
+            publish.assert_not_called()
+            cleanup.assert_not_called()
 
     def test_failure_and_resume(self):
         self.cfg["checks"] = [[sys.executable, "-c", "exit(1)"]]
