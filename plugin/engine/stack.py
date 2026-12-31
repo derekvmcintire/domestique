@@ -25,20 +25,30 @@ def plan(tickets, options, busy, base):
     return entries
 
 
-def checked_parents(root, delivery, outcomes, tickets):
+def checked_parents(root, delivery, entries, outcomes, tickets):
     """Only this run's intact, fully delivered drafts can satisfy internal dependencies."""
     eligible = dict(tickets)
+    members = {entry["key"] for entry in entries}
+    confirmed: set[str] = set()
     for prior in outcomes:
+        key = prior["key"]
         require(prior["phase"] == "published" and not prior["partial"],
-                f"Stack stopped at {prior['key']}. Inspect the recorded outcomes and worktree")
+                f"Stack stopped at {key}. Inspect the recorded outcomes and worktree")
         branch = prior["branch"]
+        ticket = tickets.get(key)
+        require(ticket and ticket.number == prior["number"] and ticket.branch == branch,
+                f"Stack parent {key} is missing or its ticket identity changed")
+        require(not ticket.manual and not ticket.done and ticket.reason in ("", "open PR"),
+                f"Stack parent {key} is no longer eligible")
+        for dependency in ticket.after:
+            external = tickets.get(dependency)
+            require(dependency in confirmed or (dependency not in members and external and external.done),
+                    f"Stack parent {key} needs completed prerequisite {dependency}")
         pr = delivery.for_base(prior["base_branch"]).lookup(branch)
         require(pr and pr["html_url"] == prior["url"] and pr["head"]["sha"] == prior["sha"]
                 and ws.remote_sha(root, branch) == prior["sha"], f"Stack parent {branch} changed")
-        if prior["key"] in tickets:
-            ticket = tickets[prior["key"]]
-            require(not ticket.manual and ticket.reason in ("", "open PR"), "Stack prerequisite state changed")
-            eligible[ticket.key] = replace(ticket, done=True)
+        confirmed.add(key)
+        eligible[key] = replace(ticket, done=True)
     return eligible
 
 

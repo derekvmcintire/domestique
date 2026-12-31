@@ -180,7 +180,7 @@ class Run:
             outside = "outside project queue" if project_queue else "outside backlog"
             selection = opts
             if entry:
-                tickets = stack.checked_parents(self.root, self.delivery, data["outcomes"], tickets)
+                tickets = stack.checked_parents(self.root, self.delivery, data["stack"], data["outcomes"], tickets)
                 selection = {**opts, "ids": [entry["key"]]}
                 if data["outcomes"]:
                     parent_sha = data["outcomes"][-1]["sha"]
@@ -423,9 +423,13 @@ class Run:
             self.delivery.check_repository()
             ticket = Ticket(task["key"], "Direct task")
         else:
-            tickets = self.snapshot((task["key"],))
-            if self.data.get("stack"):
-                tickets = stack.checked_parents(self.root, self.delivery, self.data["outcomes"], tickets)
+            entries = self.data.get("stack")
+            keys = [task["key"]]
+            if entries:
+                keys.extend(prior["key"] for prior in self.data["outcomes"])
+            tickets = self.snapshot(keys)
+            if entries:
+                tickets = stack.checked_parents(self.root, self.delivery, entries, self.data["outcomes"], tickets)
             ticket = tickets[task["key"]]
             require(all(tickets[d].done for d in ticket.after), "Dependencies changed during work")
             require(ticket.number == task["number"] and not ticket.manual and not ticket.done

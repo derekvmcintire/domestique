@@ -1830,6 +1830,84 @@ class Repo(unittest.TestCase):
         self.assertEqual(facts["pull_request"], fake.pr["html_url"])
         self.assertEqual(facts["commit_count"], 1)
 
+    def test_stack_rechecks_published_parent_identity_and_external_prerequisites(self):
+        remote = self.root.parent / "stack.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "provider": "github", "backlog": "", "allow_drafts": True,
+               "repository": "demo/example"}
+        runner = Run(self.root, cfg)
+        parent = issue(1)
+        child = issue(2, body="Depends on: XX-01")
+        external = issue(3)
+        issues = [parent, child, external]
+        drafts = []
+
+        def pages(endpoint):
+            if endpoint.startswith("/issues?"):
+                return issues
+            return [*drafts, pull(3, merged=True)]
+
+        def api(adapter, endpoint="", *args):
+            if not endpoint:
+                return json.dumps({"full_name": cfg["repository"], "default_branch": "main"})
+            self.assertEqual(endpoint, "/pulls")
+            fields = dict(arg.split("=", 1) for arg in args if "=" in arg)
+            branch = fields["head"]
+            self.assertNotIn(branch, [draft["head"]["ref"] for draft in drafts])
+            drafts.append({"number": len(drafts) + 10, "html_url": f"https://example.org/pull/{branch}",
+                           "state": "open", "draft": True, "merged_at": None, "base": {"ref": fields["base"]},
+                           "head": {"ref": branch, "sha": git(remote, "rev-parse", branch),
+                                    "repo": {"full_name": cfg["repository"]}}, "body": fields["body"]})
+            return "{}"
+
+        with patch.object(GitHub, "api", api), patch.object(GitHub, "pages", side_effect=pages):
+            started = runner.begin(opts("#1", "#2", "--stacked", "--draft"))
+            path = Path(started["workspace"]["path"])
+            (path / "parent").write_text("Parent change")
+            git(path, "add", "parent")
+            self.assertTrue(runner.check()["passed"])
+            published = runner.finish("Parent reviewed", True, False)
+
+            parent["body"] = "Depends on: #3"
+            with self.assertRaisesRegex(ValueError, "Stack parent XX-01 needs completed prerequisite XX-03"):
+                runner.pick()
+            self.assertNotIn("aw/xx-02", worktrees(self.root))
+            self.assertIsNone(runner.data["active"])
+            self.assertEqual(len(drafts), 1)
+
+            external["state"] = "closed"
+            renamed = issue(4, title="[XX-01] Replacement issue")
+            issues[0] = renamed
+            with self.assertRaisesRegex(ValueError, "Stack parent XX-01 is missing or its ticket identity changed"):
+                runner.pick()
+            issues.remove(renamed)
+            child["body"] = ""
+            with self.assertRaisesRegex(ValueError, "Stack parent XX-01 is missing or its ticket identity changed"):
+                runner.pick()
+            issues.insert(0, parent)
+            child["body"] = "Depends on: XX-01"
+
+            child_work = runner.pick()["workspace"]
+            path = Path(child_work["path"])
+            (path / "child").write_text("Preserve this change")
+            git(path, "add", "child")
+            self.assertTrue(runner.check()["passed"])
+            external["state"] = "open"
+            with self.assertRaisesRegex(ValueError, "Stack parent XX-01 needs completed prerequisite XX-03"):
+                runner.finish("Child reviewed", True, False)
+            self.assertEqual(git(path, "rev-parse", "HEAD"), published["sha"])
+            self.assertEqual(git(path, "show", ":child"), "Preserve this change")
+            self.assertEqual(git(remote, "branch", "--list", "aw/xx-02"), "")
+            self.assertEqual(len(drafts), 1)
+
+            external["state"] = "closed"
+            finished = runner.finish("Child reviewed", True, False)
+            self.assertEqual(git(remote, "rev-parse", finished["sha"] + "^"), published["sha"])
+            self.assertEqual([draft["head"]["ref"] for draft in drafts], ["aw/xx-01", "aw/xx-02"])
+            self.assertEqual(drafts[0]["html_url"], published["url"])
+
     def test_github_branch_collision_blocks_plans_work_and_stack_before_pr_matching(self):
         remote = self.root.parent / "queue.git"
         git(self.root, "init", "--bare", str(remote))
