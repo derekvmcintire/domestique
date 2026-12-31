@@ -154,7 +154,7 @@ def execute(args):
         if args.item_stdin:
             require(not sys.stdin.isatty(), "Pipe item JSON to --item-stdin")
             instructions, reference = selected_item(sys.stdin.buffer.read().decode("utf-8"))
-            return runner.begin_item(selection, instructions, reference)
+            return runner.begin(selection, instructions, reference=reference)
         if args.task_stdin:
             require(not sys.stdin.isatty(), "Pipe task text to --task-stdin")
             return runner.begin(selection, sys.stdin.buffer.read().decode("utf-8"))
