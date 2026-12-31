@@ -121,7 +121,7 @@ class Run:
         if updating:
             return overview
         self.save()
-        return self.pick()
+        return {**self.pick(), "run": self.data["id"]}
 
     def batch_item(self, ident=None):
         source = self.selected_batch()
