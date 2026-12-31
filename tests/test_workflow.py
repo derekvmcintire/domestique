@@ -711,9 +711,9 @@ class Repo(unittest.TestCase):
                 return actual_run(args, **kwargs)
             return run_command
 
-        with patch("engine.workspace.subprocess.run", side_effect=command_runner(KeyboardInterrupt())):
-            with self.assertRaises(KeyboardInterrupt):
-                self.run.check()
+        with patch("engine.workspace.subprocess.run", side_effect=command_runner(KeyboardInterrupt())), \
+                self.assertRaises(KeyboardInterrupt):
+            self.run.check()
         active = json.loads(record.read_text())["active"]
         for field in ("fingerprint", "results", "verification_passed"):
             self.assertNotIn(field, active)
