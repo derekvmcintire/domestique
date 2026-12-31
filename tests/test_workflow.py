@@ -171,10 +171,28 @@ class Queue(unittest.TestCase):
             if state == "open":
                 self.assertEqual(result["after_merge"]["XX-02"], [pull(1)["html_url"]])
 
-    def test_labels_and_conflicts(self):
-        for label in ["manual", "blocked"]:
-            q = github_queue({}, self.cfg, [issue(1, labels=[{"name": label}])], [])
-            self.assertFalse(select(q, opts(), set(), [])["eligible"])
+    def test_github_labels_do_not_change_eligibility_or_completion(self):
+        def snapshot(backlog, state, pulls, labels):
+            parent = issue(1, state=state, labels=[{"name": name} for name in labels])
+            child = issue(2, body="Depends on: #1")
+            return github_queue(rows(backlog) if backlog else {}, self.cfg, [parent, child], pulls)
+
+        selection = opts("--until-blocked")
+        for backlog in ("", BACKLOG.replace("— | First change", "— | Manual verification")):
+            for state, pulls in (("open", []), ("open", [pull(1)]),
+                                 ("closed", []), ("closed", [pull(1, True)])):
+                plain = snapshot(backlog, state, pulls, [])
+                self.assertEqual(plain["XX-01"].manual, bool(backlog))
+                self.assertEqual(plain["XX-01"].done, state == "closed" and bool(pulls))
+                for labels in (["manual"], ["blocked"], ["verified"], ["live-verification"],
+                               ["manual", "blocked", "verified"]):
+                    with self.subTest(backlog=bool(backlog), state=state, pulls=pulls, labels=labels):
+                        labelled = snapshot(backlog, state, pulls, labels)
+                        self.assertEqual(labelled, plain)
+                        self.assertEqual(select(labelled, selection, set(), []),
+                                         select(plain, selection, set(), []))
+
+    def test_duplicate_github_issue_key(self):
         with self.assertRaises(ValueError):
             github_queue({}, self.cfg, [issue(1), issue(2, title="[XX-01] Duplicate")], [])
 
@@ -396,8 +414,14 @@ class Repo(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(self.root, {**self.cfg, **override})
 
-    def test_discovered_label_filters_and_existing_project_preferences(self):
-        cfg = self.cfg
+    def test_github_setup_and_rerun_ignore_legacy_filters(self):
+        git(self.root, "remote", "add", "origin", "https://github.com/demo/example.git")
+        (self.root / ".workflow/config.json").unlink()
+        cfg = discover(self.root)["suggested"]
+        self.assertEqual(cfg["provider"], "github")
+        cfg["checks"] = self.cfg["checks"]
+        self.proposal.write_text(json.dumps(cfg))
+        self.assertEqual(configure(self.root, self.proposal, False), "configured")
         self.assertEqual((cfg["manual_labels"], cfg["blocked_labels"]), ([], []))
         issues = [issue(1, labels=[{"name": "needs-owner"}]),
                   issue(2, labels=[{"name": "on-hold"}]), issue(3, labels=[{"name": "topic"}]),
@@ -412,13 +436,11 @@ class Repo(unittest.TestCase):
         saved = discover(self.root)["existing"]
         self.assertEqual(saved, custom)
         queue = github_queue({}, saved, issues, [])
-        self.assertEqual(select(queue, selection, set(), [])["eligible"], ["XX-03"])
-        issues[0]["state"] = "closed"
-        queue = github_queue({}, saved, issues, [pull(1, True)])
-        self.assertFalse(queue["XX-01"].done)
-        issues[0]["labels"].append({"name": "verified"})
-        queue = github_queue({}, saved, issues, [])
-        self.assertEqual(select(queue, selection, set(), [])["eligible"], ["XX-03", "XX-05"])
+        self.assertEqual(saved, read_config(self.root))
+        result = select(queue, selection, set(), [])
+        self.assertEqual(result["eligible"], ["XX-01", "XX-02", "XX-03"])
+        self.assertEqual(result["skipped"]["XX-05"], "needs XX-01")
+        self.assertIn("assigned", result["skipped"]["XX-04"])
 
     def test_switch_to_project_preserves_existing_configuration(self):
         git(self.root, "remote", "add", "origin", "https://github.com/demo/example.git")

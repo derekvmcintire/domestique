@@ -9,17 +9,15 @@ Review the proposed Markdown backlog rows, GitHub issue drafts or self-contained
 ## Queue rules
 
 - **Markdown.** Give each row a unique key, prerequisites and an outcome. Use full dependency keys or comma-separated numbers with the same prefix. References and status are optional. Rows marked `blocked`, `in progress` or `manual` stay out of automatic selection. Mark accepted work `done` in the original checkout to unblock its dependents. See the [backlog template](../plugin/templates/backlog.md).
-- **GitHub Issues.** Prefix an issue title with a key such as `[APP-01]` to match a Markdown backlog row. When a backlog is configured, its order guides automatic selection. Otherwise, issues are considered by ascending number. Without a Project, the queue uses open/closed state, assignment, dependency and completion evidence, and existing branches and PRs. An open issue with an unrelated label remains eligible when those checks pass. You can also request a specific issue by number.
+- **GitHub Issues.** Prefix an issue title with a key such as `[APP-01]` to match a Markdown backlog row. When a backlog is configured, its order guides automatic selection. Otherwise, issues are considered by ascending number. Without a Project, the queue uses open/closed state, assignment, dependency and completion evidence, and existing branches and PRs. Issue labels have no effect on eligibility or completion, including when a saved configuration contains label filters. You can also request a specific issue by number.
 - **GitHub Projects.** Set `provider` to `github`, leave `backlog` empty and set `github_project` to a user or organization board URL ending in `/projects/NUMBER`. Your `gh` session needs read access to the board. Automatic selection takes unarchived repository issues in `Todo`, following the board’s Priority option order. Unset priorities go last, and issue number breaks ties.
-
-New setups start with empty manual and blocking label lists. If the repository uses labels for those roles, you can select the relevant names during setup. Rerunning setup preserves configured filters until you choose to edit or clear them.
 
 ### Why a ticket might be skipped
 
 - **Unmet dependency.** For GitHub issues, declare prerequisites with `Depends on: #12, APP-04` or a `## Dependencies` section. Dependency checks include issues outside the board.
 - **Missing completion evidence.** A closed prerequisite needs evidence such as a PR merged into the default branch with a closing keyword referencing the issue. A merged PR with the matching bracketed ticket key in its title and an explicit `Refs #number` also counts. For a direct commit, use an issue line beginning with `Implemented in` followed by the full GitHub commit URL. Domestique checks it against the local origin base history.
-- **Human verification.** Backlog outcomes prefixed with `Bench`, `Live` or `Manual`, and issues with configured manual labels, reserve work for humans. A closed manual issue needs a human-applied `verified` label.
-- **Work already claimed or blocked.** Blocked labels, assignments, existing branches and open PRs can exclude tickets from automatic selection. Resume requires a matching Domestique record. Reconcile unrelated branches or PRs manually.
+- **Human verification.** Backlog outcomes prefixed with `Bench`, `Live` or `Manual` reserve work for humans. When a GitHub issue matches a manual backlog row, its dependents still need the closed issue and completion evidence described above.
+- **Work already claimed or blocked.** Assignments, existing branches and open PRs can exclude tickets from automatic selection. Resume requires a matching Domestique record. Reconcile unrelated branches or PRs manually.
 
 ## Jira Cloud
 
