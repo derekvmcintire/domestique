@@ -1377,6 +1377,48 @@ class Repo(unittest.TestCase):
         self.assertTrue(result["complete"])
         self.assertEqual(result["skipped"]["THIRD"], "needs SECOND")
 
+    def test_fully_blocked_selected_batch_returns_a_resumable_run_id(self):
+        first = {"id": "FIRST", "title": "First fixture", "instructions": "Synthetic first", "after": []}
+        second = {"id": "SECOND", "title": "Second fixture", "instructions": "Synthetic second",
+                  "after": ["FIRST"]}
+        incomplete = json.dumps([second]).encode()
+        planned = self.cli("batch", "--plan", input=incomplete)
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        preview = json.loads(planned.stdout)
+        self.assertIsNone(preview["run"])
+        self.assertEqual(preview["skipped"]["SECOND"], "needs FIRST")
+        self.assertFalse(self.run.store.exists())
+        self.assertEqual(set(worktrees(self.root)), {"main"})
+
+        started = self.cli("batch", input=incomplete)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        blocked = json.loads(started.stdout)
+        run = blocked["run"]
+        self.assertRegex(run, r"^[0-9a-f]{32}$")
+        self.assertTrue(blocked["complete"])
+        self.assertEqual(blocked["eligible"], [])
+        self.assertEqual(blocked["outcomes"], [])
+        self.assertEqual(blocked["skipped"]["SECOND"], "needs FIRST")
+        self.assertEqual(blocked["scorecard"]["started"], 0)
+        self.assertEqual(set(worktrees(self.root)), {"main"})
+
+        result = self.cli("status", run)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = json.loads(result.stdout)
+        self.assertEqual(status["id"], run)
+        self.assertEqual(status["attempted"], [])
+        self.assertIsNone(status["active"])
+        revised = self.cli("batch", "--resume", run, input=json.dumps([first, second]).encode())
+        self.assertEqual(revised.returncode, 0, revised.stderr)
+        self.assertEqual(json.loads(revised.stdout)["next"], "FIRST")
+        self.assertEqual(set(worktrees(self.root)), {"main"})
+        following = self.cli("next", run)
+        self.assertEqual(following.returncode, 0, following.stderr)
+        item = json.loads(following.stdout)
+        self.assertEqual(item["run"], run)
+        self.assertEqual(item["ticket"]["key"], "FIRST")
+        self.assertTrue(Path(item["workspace"]["path"]).is_dir())
+
     def test_selected_batch_preview_checks_dependencies_and_identity(self):
         first = {"id": "FIRST", "title": "First fixture", "instructions": "Synthetic first", "after": []}
         second = {"id": "SECOND", "title": "Second fixture", "instructions": "Synthetic second",
