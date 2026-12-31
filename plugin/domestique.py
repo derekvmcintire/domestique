@@ -72,11 +72,13 @@ def parser():
                            type=Path)
             s.add_argument("--draft", action="store_true")
             s.add_argument("--partial", action="store_true")
+            s.add_argument("--review-notes", type=Path, help="Private revision-bound review JSON for delegated work")
         if name == "route-implementation":
             s.add_argument("--risk", required=True, choices=("routine", "high"))
             s.add_argument("--worker-available", action="store_true",
                            help="The host confirmed the configured Codex worker is usable")
             s.add_argument("--no-delegate", action="store_true")
+            s.add_argument("--assign", action="store_true", help="Record the review requirement for a worker handoff")
     return p
 
 
@@ -156,7 +158,7 @@ def execute(args):
     if args.action == "status":
         return runner.data
     if args.action == "route-implementation":
-        return runner.route_implementation(args.risk, args.worker_available, args.no_delegate)
+        return runner.route_implementation(args.risk, args.worker_available, args.no_delegate, args.assign)
     if args.action == "batch-item":
         return runner.batch_item(args.id)
     if args.action == "task":
@@ -172,7 +174,8 @@ def execute(args):
         return runner.conclude(args.reason)
     if args.action == "verify":
         return runner.check()
-    return runner.finish(args.reviewed.read_text(), args.draft, args.partial)
+    notes = json.loads(args.review_notes.read_text(encoding="utf-8")) if args.review_notes else None
+    return runner.finish(args.reviewed.read_text(), args.draft, args.partial, review_notes=notes)
 
 
 if __name__ == "__main__":

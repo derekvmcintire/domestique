@@ -10,6 +10,8 @@ from .github import GitHub
 from .jira import Jira
 from .project import git, require, save
 from .queue import Markdown, Provider, Ticket, select
+from .report import validate_notes
+from .report_review import recommendation
 from .scorecard import Scorecard
 
 IMPLEMENTATION_AGENT = "domestique_implementation"
@@ -196,6 +198,8 @@ class Run:
             if reference is not None:
                 instructions["reference"] = reference
             save(self.instructions_path(), instructions)
+        if opts["resume"] and prior and prior.get("delegated"):
+            task["delegated"] = True
         task["run"] = data["id"]
         initial_run = prior.get("metrics_run", prior.get("run")) if opts["resume"] and prior else None
         task["metrics_run"] = initial_run or data["id"]
@@ -231,7 +235,7 @@ class Run:
                 "A newer run has taken over this ticket")
         return task, ws.check_identity(self.root, task)
 
-    def route_implementation(self, risk, worker_available, no_delegate):
+    def route_implementation(self, risk, worker_available, no_delegate, assign=False):
         task, path = self.current()
         route = {"route": "parent", "key": task["key"], "run": task["run"],
                  "workspace": str(path), "base": task["base"]}
@@ -248,6 +252,9 @@ class Run:
             route["reason"] = "The host could not confirm the configured worker or its worktree access."
         else:
             route.update(route="worker", agent=IMPLEMENTATION_AGENT)
+            if assign:
+                task["delegated"] = True
+                self.save()
         return route
 
     def wait(self, need):
@@ -297,12 +304,24 @@ class Run:
         self.scorecard.record(task, task["phase"])
         return task
 
-    def finish(self, evidence, draft, partial):
+    def finish(self, evidence, draft, partial, *, review_notes=None):
         task, path = self.current()
         require(draft == self.data["options"]["draft"], "Delivery mode differs from start")
         require(evidence.strip(), "Supply acceptance evidence after review")
         require(task["phase"] == "verified" and task["fingerprint"] == ws.fingerprint(path),
                 "Verify the current changes first")
+        require(not task.get("delegated") or review_notes is not None,
+                "Supply independent review notes for delegated changes")
+        if review_notes is not None:
+            basis = {"base": task["base"], "head": git(path, "rev-parse", "HEAD"),
+                     "fingerprint": task["fingerprint"]}
+            validate_notes(review_notes, basis)
+            in_scope = any(item["status"] != "out of scope" for item in review_notes.get("criteria", []))
+            require("review" in review_notes and in_scope, "Supply independent review and acceptance evidence")
+            verdict, _ = recommendation(review_notes)
+            require(verdict != "Fix first" and not review_notes["review"]["findings"].get("defects"),
+                    "Fix first. Resolve review defects and failed acceptance checks before delivery")
+            require(verdict == "Ship" or partial, "Use partial delivery for deferred review evidence")
         if self.data.get("batch"):
             revision = self.selected_batch().revision(task["key"])
             require(task.get("batch_revision") == revision, "Verify the current selected item first")
