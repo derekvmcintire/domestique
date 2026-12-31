@@ -538,6 +538,23 @@ class Repo(unittest.TestCase):
         self.assertEqual(json.loads(self.cli("start", "--plan").stdout)["eligible"], ["SEED-01"])
         self.assertIn("SEED-01", example.read_text())
 
+    def test_setup_both_modes_preview_upgrades_a_draft_only_project(self):
+        git(self.root, "remote", "add", "origin", "https://github.com/demo/example.git")
+        legacy = {**self.cfg, "repository": "demo/example", "allow_drafts": True}
+        legacy.pop("allow_ready_prs")
+        self.proposal.write_text(json.dumps(legacy))
+        configure(self.root, self.proposal, True)
+        existing = discover(self.root)["existing"]
+        self.assertEqual(existing, legacy)
+        example = (PLUGIN / "skills/setup-workflow/references/setup-choices.md").read_text()
+        upgrade = example.split("## Upgrade a draft-only configuration")[1]
+        both = json.loads(upgrade.split("```json\n")[1].split("```")[0])
+        self.assertEqual(both, {"allow_drafts": True, "allow_ready_prs": True})
+        self.proposal.write_text(json.dumps({**existing, **both}))
+        self.assertEqual(read_config(self.root), legacy)
+        configure(self.root, self.proposal, True)
+        self.assertEqual(read_config(self.root), {**legacy, "allow_ready_prs": True})
+
     def test_doctor_remains_read_only_with_deferred_or_settled_guidance(self):
         guide, template, inventory = self.seed_guidance_project()
         service = guide.parent.parent
