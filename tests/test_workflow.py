@@ -1528,6 +1528,58 @@ class Repo(unittest.TestCase):
         self.assertEqual(facts["pull_request"], fake.pr["html_url"])
         self.assertEqual(facts["commit_count"], 1)
 
+    def test_github_branch_collision_blocks_plans_work_and_stack_before_pr_matching(self):
+        remote = self.root.parent / "queue.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "provider": "github", "backlog": "", "repository": "demo/example",
+               "allow_drafts": True}
+        runner = Run(self.root, cfg)
+        issues = [issue(1, title="Unkeyed ticket", state="closed"),
+                  issue(2, title="[ISSUE-1] Keyed ticket", state="closed"),
+                  issue(3, body="Depends on: #1, #2")]
+        merged = {**pull(1, True), "body": "",
+                  "head": {"ref": "aw/issue-1", "repo": {"full_name": cfg["repository"]}}}
+
+        def pages(endpoint):
+            return issues if endpoint.startswith("/issues?") else [merged]
+
+        with patch.object(GitHub, "check_repository"), patch.object(GitHub, "pages", side_effect=pages), \
+                patch("engine.queue.matches_pull") as match, patch.object(GitHub, "publish") as publish:
+            for flags in (("#3", "--plan"), ("#3",), ("#1", "#2", "--stacked", "--plan"),
+                          ("#1", "#2", "--stacked", "--draft")):
+                with self.subTest(flags=flags):
+                    with self.assertRaisesRegex(ValueError, r"Branch collision for aw/issue-1: #1 and ISSUE-1"):
+                        runner.begin(opts(*flags))
+            match.assert_not_called()
+            publish.assert_not_called()
+        self.assertFalse(runner.store.exists())
+        self.assertEqual(set(worktrees(self.root)), {"main"})
+        self.assertEqual(git(remote, "branch", "--list", "aw/*"), "")
+
+    def test_unambiguous_github_branches_still_resolve_in_plans_and_resumes(self):
+        remote = self.root.parent / "queue.git"
+        git(self.root, "init", "--bare", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        cfg = {**self.cfg, "provider": "github", "backlog": "", "repository": "demo/example"}
+        issues = [issue(1, title="Unkeyed ticket"), issue(2, title="[ISSUE-2] Keyed ticket")]
+
+        def pages(endpoint):
+            return issues if endpoint.startswith("/issues?") else []
+
+        with patch.object(GitHub, "check_repository"), patch.object(GitHub, "pages", side_effect=pages):
+            runner = Run(self.root, cfg)
+            plan = runner.begin(opts("#1", "#2", "--stacked", "--plan"))
+            self.assertEqual([entry["head"] for entry in plan["stack"]], ["aw/issue-1", "aw/issue-2"])
+            for number, key in (("#1", "#1"), ("#2", "ISSUE-2")):
+                original = runner.begin(opts(number))["workspace"]
+                resumed = runner.begin(opts(key, "--resume"))["workspace"]
+                self.assertEqual(original["key"], key)
+                self.assertEqual(resumed["branch"], original["branch"])
+                self.assertEqual(resumed["path"], original["path"])
+
     def test_stacked_drafts_are_incremental_and_interrupted_publication_is_idempotent(self):
         (self.root / "docs/backlog.md").write_text(
             "| Ticket | After | Outcome |\n|---|---|---|\n| XX-01 | — | First |\n"

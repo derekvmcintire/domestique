@@ -110,9 +110,18 @@ def github_queue(tickets, cfg, issues, pulls, landed=None):
         require(key not in index, f"Duplicate issue for {key}")
         index[key] = issue
         by_number["#" + str(issue["number"])] = key
-    for key, issue in index.items():
         t = tickets.setdefault(key, Ticket(key, issue["title"], automatic=not ordered))
         t.number = issue["number"]
+
+    branch_keys: dict[str, str] = {}
+    for ticket in tickets.values():
+        branch = ticket.branch
+        other = branch_keys.get(branch)
+        require(other is None, f"Branch collision for {branch}: {other} and {ticket.key}")
+        branch_keys[branch] = ticket.key
+
+    for key, issue in index.items():
+        t = tickets[key]
         body = issue.get("body") or ""
         t.details = (t.details + "\n" + body).strip()
         deps = re.search(r"^(?:#+\s*)?(?:dependencies|depends on)\s*:\s*([^\n]+)", body, re.IGNORECASE | re.MULTILINE)
