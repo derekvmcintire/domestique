@@ -701,6 +701,81 @@ class Repo(unittest.TestCase):
         self.assertNotIn("scorecard", self.run.begin(opts("--plan", "--until-blocked")))
         self.assertEqual(sorted(resumed.scorecard.root.glob("*/*.json")), event_files)
 
+    def test_failed_retry_replaces_saved_passing_evidence(self):
+        script = (
+            "from pathlib import Path; "
+            "value = Path('input').read_text(); print(value); raise SystemExit(value != 'pass')"
+        )
+        command = [sys.executable, "-c", script]
+        self.cfg["checks"] = [command]
+        started = self.run.begin(opts("XX-01"))
+        path = Path(started["workspace"]["path"])
+        (path / "input").write_text("pass")
+        self.assertTrue(self.run.check()["passed"])
+        (path / "input").write_text("Synthetic raw check log")
+        self.assertFalse(self.run.check()["passed"])
+        with self.assertRaisesRegex(ValueError, "Verify the current changes first"):
+            self.run.finish("Reviewed", False, False)
+        self.run.conclude("Synthetic failed check")
+
+        record = self.run.store / "runs" / (started["run"] + ".json")
+        content = record.read_text()
+        outcome, = json.loads(content)["outcomes"]
+        self.assertNotIn("fingerprint", outcome)
+        self.assertNotIn("Synthetic raw check log", content)
+        self.assertFalse(outcome["verification_passed"])
+        self.assertEqual(outcome["results"], [{"command": command, "returncode": 1}])
+        control = self.root.parent / "empty.json"
+        control.write_text('{"outcomes": []}')
+        compared = self.cli("compare-attempts", "--control", str(control), "--candidate", str(record))
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        evidence, = json.loads(compared.stdout)["tickets"]["XX-01"]["candidate"]["evidence"]
+        self.assertIs(evidence["functional_check"], False)
+
+    def test_interrupted_and_unavailable_retries_require_fresh_verification(self):
+        self.cfg["checks"].append([sys.executable, "-c", "assert True"])
+        started = self.run.begin(opts("XX-01"))
+        path = Path(started["workspace"]["path"])
+        (path / "input").write_text("First revision")
+        self.assertTrue(self.run.check()["passed"])
+        old = self.run.data["active"]["fingerprint"]
+        (path / "input").write_text("New revision")
+        record = self.run.store / "runs" / (started["run"] + ".json")
+        actual_run = subprocess.run
+
+        def command_runner(error):
+            def run_command(args, **kwargs):
+                if args == self.cfg["checks"][1]:
+                    raise error
+                return actual_run(args, **kwargs)
+            return run_command
+
+        with patch("engine.workspace.subprocess.run", side_effect=command_runner(KeyboardInterrupt())), \
+                self.assertRaises(KeyboardInterrupt):
+            self.run.check()
+        active = json.loads(record.read_text())["active"]
+        for field in ("fingerprint", "results", "verification_passed"):
+            self.assertNotIn(field, active)
+        with patch("engine.workspace.subprocess.run", side_effect=command_runner(FileNotFoundError("Synthetic launch failure"))):
+            self.assertFalse(self.run.check()["passed"])
+        content = record.read_text()
+        active = json.loads(content)["active"]
+        self.assertFalse(active["verification_passed"])
+        self.assertEqual([check["returncode"] for check in active["results"]], [0, None])
+        self.assertNotIn("Synthetic launch failure", content)
+        self.assertNotIn("fingerprint", active)
+        with self.assertRaisesRegex(ValueError, "Verify the current changes first"):
+            self.run.finish("Reviewed", False, False)
+
+        self.assertTrue(self.run.check()["passed"])
+        outcome = self.run.finish("Reviewed", False, False)
+        self.assertNotEqual(outcome["fingerprint"], old)
+        self.assertTrue(outcome["verification_passed"])
+        self.assertEqual([check["returncode"] for check in outcome["results"]], [0, 0])
+        card = self.run.pick()["scorecard"]
+        self.assertEqual(card["first_verification"], {"passed": 1, "checked": 1})
+        self.assertEqual(card["verification_retries"], 3)
+
     def test_scorecard_keeps_interrupted_attempt_when_a_new_run_resumes(self):
         times = [100, 105, 110, 120, 130, 140]
         with patch("engine.scorecard.time_ns", side_effect=[time * NANOSECONDS for time in times]):

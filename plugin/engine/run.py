@@ -319,8 +319,7 @@ class Run:
                     "Reconcile delivery before requesting input")
             already_waiting = task["phase"] == "waiting"
             task.update(phase="waiting", need=need)
-            task.pop("fingerprint", None)
-            task.pop("results", None)
+            ws.clear_verification(task)
             task.pop("verification_attempt", None)
             self.save()
             if not already_waiting:
@@ -334,6 +333,7 @@ class Run:
                     "Reconcile the recorded stack publication with finish")
             task.pop("need", None)
             task.update(phase="working", verification_attempt=attempt)
+            ws.clear_verification(task)
             self.save()
             source = self.selected_batch() if self.data.get("batch") else None
             revision = source.revision(task["key"]) if source else None
@@ -350,7 +350,7 @@ class Run:
                 if source and results["passed"]:
                     require(revision == source.revision(task["key"]), "Selected item changed during verification")
                     current["batch_revision"] = revision
-                current.update(updates)
+                current.update(updates, results=results["checks"], verification_passed=results["passed"])
                 current.pop("verification_attempt")
                 self.save()
                 passed = results["passed"]
