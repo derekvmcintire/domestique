@@ -216,3 +216,5 @@ First-attempt verification is the number of measured items that passed their fir
 The scorecard separates published drafts from their observed adoption. It reports each draft as merged, open, closed without merge, or unavailable using pull requests already observed during normal GitHub queue reads. Local and offline runs still report delivery and timing. Missing measurements appear as unavailable, and `items_with_metrics` shows how many items contributed to timing and verification statistics.
 
 The local event files under `domestique/metrics` in the common Git directory record only identifiers, timestamps and structured outcomes. Batch previews leave those files untouched. Historical manual evaluation files remain where they were saved.
+
+The [pre-run usage preview proposal](pre-run-usage-preview.md) shows how a host could pair the scope preview and final scorecard with separately sourced usage and allowance observations.
