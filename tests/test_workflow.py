@@ -172,22 +172,22 @@ class Queue(unittest.TestCase):
                 self.assertEqual(result["after_merge"]["XX-02"], [pull(1)["html_url"]])
 
     def test_github_labels_do_not_change_eligibility_or_completion(self):
+        def snapshot(backlog, state, pulls, labels):
+            parent = issue(1, state=state, labels=[{"name": name} for name in labels])
+            child = issue(2, body="Depends on: #1")
+            return github_queue(rows(backlog) if backlog else {}, self.cfg, [parent, child], pulls)
+
         selection = opts("--until-blocked")
         for backlog in ("", BACKLOG.replace("— | First change", "— | Manual verification")):
             for state, pulls in (("open", []), ("open", [pull(1)]),
                                  ("closed", []), ("closed", [pull(1, True)])):
-                def snapshot(labels):
-                    parent = issue(1, state=state, labels=[{"name": name} for name in labels])
-                    child = issue(2, body="Depends on: #1")
-                    return github_queue(rows(backlog) if backlog else {}, self.cfg, [parent, child], pulls)
-
-                plain = snapshot([])
+                plain = snapshot(backlog, state, pulls, [])
                 self.assertEqual(plain["XX-01"].manual, bool(backlog))
                 self.assertEqual(plain["XX-01"].done, state == "closed" and bool(pulls))
                 for labels in (["manual"], ["blocked"], ["verified"], ["live-verification"],
                                ["manual", "blocked", "verified"]):
                     with self.subTest(backlog=bool(backlog), state=state, pulls=pulls, labels=labels):
-                        labelled = snapshot(labels)
+                        labelled = snapshot(backlog, state, pulls, labels)
                         self.assertEqual(labelled, plain)
                         self.assertEqual(select(labelled, selection, set(), []),
                                          select(plain, selection, set(), []))
