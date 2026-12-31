@@ -100,8 +100,6 @@ def matches_pull(pr, ticket, cfg):
 
 
 def github_queue(tickets, cfg, issues, pulls, landed=None):
-    manual = {s.casefold() for s in cfg["manual_labels"]}
-    blocked = {s.casefold() for s in cfg["blocked_labels"]}
     ordered = bool(tickets)
     index = {}
     by_number = {}
@@ -115,8 +113,6 @@ def github_queue(tickets, cfg, issues, pulls, landed=None):
     for key, issue in index.items():
         t = tickets.setdefault(key, Ticket(key, issue["title"], automatic=not ordered))
         t.number = issue["number"]
-        labels = {label["name"].casefold() for label in issue["labels"]}
-        t.manual |= bool(labels & manual)
         body = issue.get("body") or ""
         t.details = (t.details + "\n" + body).strip()
         deps = re.search(r"^(?:#+\s*)?(?:dependencies|depends on)\s*:\s*([^\n]+)", body, re.IGNORECASE | re.MULTILINE)
@@ -135,12 +131,11 @@ def github_queue(tickets, cfg, issues, pulls, landed=None):
         if direct and landed and not merged and issue["state"] == "closed":
             merged = landed(direct[1])
         opened = [p for p in related if p["state"] == "open"]
-        t.done = issue["state"] == "closed" and (
-            bool(labels & {"verified"}) if t.manual else merged)
+        t.done = issue["state"] == "closed" and merged
         if issue["state"] == "closed" and not t.done:
-            t.reason = "closed without verification" if t.manual else "closed without merge evidence"
-        elif labels & blocked or (issue.get("assignees") and not opened):
-            t.reason = "blocked or assigned"
+            t.reason = "closed without merge evidence"
+        elif issue.get("assignees") and not opened:
+            t.reason = "assigned"
         elif opened:
             t.pr = opened[0]["html_url"]
             t.reason = "open PR" if len(opened) == 1 else "conflicting PRs"

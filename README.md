@@ -23,15 +23,26 @@ codex plugin add domestique@domestique-tools
 /plugin install domestique@domestique-tools
 ```
 
+### Update an existing installation
+
+Refresh the marketplace first, then refresh Domestique.
+
+| Host | Refresh marketplace | Refresh plugin | Load and verify |
+|---|---|---|---|
+| Codex terminal | `codex plugin marketplace upgrade domestique-tools` | `codex plugin add domestique@domestique-tools` | Restart Codex. Run `codex plugin list --marketplace domestique-tools --json` and check that Domestique is installed. |
+| Claude Code session | `/plugin marketplace update domestique-tools` | `/plugin update domestique@domestique-tools` | Start a fresh session. Check Domestique under **Installed** in `/plugin`. |
+
+To verify the setup change itself, open the installed `setup-workflow/SKILL.md` from the host’s skill listing and look for the **Apply proposal** approval choice. [Plugin maintenance](docs/workflow-reference.md#plugin-maintenance)
+
 ## What to expect on first setup
 
 Open the project and run **`$setup-workflow`** in Codex or **`/domestique:setup-workflow`** in Claude Code. This starts the project interview.
 
 1. **Domestique reads the project.** It looks at existing instructions, branches, test scripts and CI configuration. Discovery does not run your scripts.
-2. **You settle the open choices, one question at a time.** Domestique recommends an answer and explains what it changes. It skips choices your project already settles.
+2. **You settle the open choices, one question at a time.** Domestique recommends an answer and explains what it changes. It skips choices your project already settles. If the Codex terminal shows **Queued follow-up inputs**, use the displayed shortcut to open the choices. You can also reply in chat or ask for numbered choices.
    - Where does work come from — GitHub Issues, a GitHub Project, Jira Cloud, a Markdown backlog or tasks you paste into chat?
    - Which branch should work start from, and which project documents should the agent follow?
-   - Which queue statuses are eligible, and does your repository use optional label filters?
+   - Which queue statuses are eligible? Jira projects can also configure manual and blocking labels.
    - Which commands should pass in a fresh worktree?
    - Should the agent be allowed to open draft PRs, ready-for-review PRs, or both when you ask?
 3. **You review the proposed files and commands.** Once you approve, Domestique saves `.workflow/config.json`, checks prerequisites and runs a preview. Setup ends before implementation. You can commit the config to share these choices with your team.
@@ -89,7 +100,7 @@ Setup writes `.workflow/config.json` for you. This example uses a local Markdown
 | `github_project` | Optional board URL for the `github` provider. Leave `backlog` empty to use the board. |
 | `base`, `repository` | The starting branch and GitHub `owner/repo`. For GitHub queues or PR delivery, use the default branch and a repository matching `origin`. |
 | `documents` | Project files the agent should read, such as coding standards. |
-| `manual_labels`, `blocked_labels` | Optional GitHub or Jira label filters for human or blocked work. Both lists start empty. |
+| `manual_labels`, `blocked_labels` | Optional Jira label filters for human or blocked work. GitHub ignores these lists, including saved legacy values. |
 | `checks` | Commands to run in the ticket worktree, each written as a list of arguments. Review them during setup. A failed check blocks PR delivery. |
 | `allow_drafts` | Permits an explicit `--draft` request. Local work remains the default. |
 | `allow_ready_prs` | Permits an explicit `--ready` request. Defaults to false when omitted. |

@@ -21,7 +21,11 @@ In a fresh seed library, recommend the existing Markdown queue, `main`, the exis
 
 ## Skip on rerun
 
-Open setup again in the configured Markdown project. For an optional change, offer “Choose a different source” and “Skip and keep the Markdown queue.” Do the same for any other open choice. With all changes skipped, the proposal matches the saved config, configure reports `unchanged`, and the queue preview still lists SEED-01. Keep existing filters, checks and PR permissions throughout a rerun unless the maintainer selects a change.
+Open setup again in the configured Markdown project. For an optional change, offer “Choose a different source” and “Skip and keep the Markdown queue.” Do the same for any other open choice. With all changes skipped, the proposal matches the saved config, configure reports `unchanged`, and the queue preview still lists SEED-01. Keep existing checks and PR permissions throughout a rerun unless the maintainer selects a change.
+
+## GitHub setup and rerun
+
+In a fresh seed library with a GitHub origin, choose GitHub Issues. Proceed from the queue explanation to the project checks. The proposal contains empty schema-1 filter lists. On a rerun with saved filter names, keep them in the preview and proceed to the next unresolved decision. Neither interview has a label step. Two open, unassigned issues with different labels and the same dependency and delivery evidence have the same eligibility.
 
 ## Upgrade a draft-only configuration
 
@@ -35,6 +39,17 @@ Start with a GitHub project whose saved config includes `"allow_drafts": true` a
 ```
 
 If the maintainer chooses Skip, keep the saved config as written. An omitted `allow_ready_prs` keeps ready publication disabled.
+
+## Exercise the setup picker
+
+1. Open a fresh Codex session in a disposable committed Git project. Invoke setup, settle the work source and checks, and leave the PR modes undecided. Wait before answering. Count the selectable delivery questions, select **Local only**, and check that setup advances to one proposal.
+2. Wait at the proposal. Confirm there is one selectable approval question and no configuration write before submission. Choose **Apply proposal** and count one application.
+3. Start a fresh session in the configured project and ask setup to revisit PR modes. Answer the delivery question in writing, then choose **Stop setup** at approval. Expect one advance per answer and the original config on disk.
+4. On a text-only host, expect numbered choices and an explicit invitation to reply at each decision. Reply with a number at one step and words at the other.
+
+**Observed in the Codex terminal (0.180.0-alpha.5.1).** The installed 0.2.0 skill produced a native question whose choices also appeared as ordinary transcript text. The terminal kept the selectable form under **Queued follow-up inputs**. Shift+Left opened it before an answer was submitted. This host presentation can make an existing picker look late. An after-answer picker flash in the desktop client still needs a live check there.
+
+With the revised skill in read-only fixtures, selecting **Local only** in fresh setup produced one preview and one approval picker. On a rerun with saved settings, a typed Skip in the main chat dismissed the pending delivery question and produced one approval picker. Selecting **Apply proposal** in the first session and **Stop setup** in the second ended each interview once. Both sessions were asked to stop before any writes. If the queued form is hard to find, use the host’s displayed shortcut, answer in chat, or ask for numbered choices.
 
 ## Defer a consequential visual standard
 
