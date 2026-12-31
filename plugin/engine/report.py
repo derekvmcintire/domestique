@@ -39,15 +39,19 @@ def find_task(store, subject, chosen_ticket):
         require(run["id"] == subject, "Run identity changed")
         entries = [*run["outcomes"]]
         if run["active"]:
-            if not chosen_ticket:
+            if chosen_ticket is None:
                 return run["active"]
             entries.append(run["active"])
-        if chosen_ticket:
-            key = ticket_key(chosen_ticket)
-            entries = [task for task in entries if matches(task, key)]
+        if chosen_ticket is not None:
+            if run.get("batch"):
+                entries = [task for task in entries if task["key"] == chosen_ticket]
+                require(len(entries) == 1, "Select one recorded batch item by its exact ID")
+            else:
+                key = ticket_key(chosen_ticket)
+                entries = [task for task in entries if matches(task, key)]
         require(len(entries) == 1, "Select one ticket from this run with --ticket")
         return entries[0]
-    require(not chosen_ticket, "--ticket selects a ticket within a run")
+    require(chosen_ticket is None, "--ticket selects a ticket within a run")
     key = ticket_key(subject)
     record = store / (Ticket(key, "").branch.split("/")[1] + ".json")
     if record.is_file():

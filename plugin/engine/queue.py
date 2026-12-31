@@ -23,6 +23,7 @@ class Ticket:
     pr: str = ""
     automatic: bool = True
     url: str = ""
+    open_pr_urls: list[str] = field(default_factory=list)
 
     @property
     def branch(self):
@@ -110,9 +111,18 @@ def github_queue(tickets, cfg, issues, pulls, landed=None):
         require(key not in index, f"Duplicate issue for {key}")
         index[key] = issue
         by_number["#" + str(issue["number"])] = key
-    for key, issue in index.items():
         t = tickets.setdefault(key, Ticket(key, issue["title"], automatic=not ordered))
         t.number = issue["number"]
+
+    branch_keys: dict[str, str] = {}
+    for ticket in tickets.values():
+        branch = ticket.branch
+        other = branch_keys.get(branch)
+        require(other is None, f"Branch collision for {branch}: {other} and {ticket.key}")
+        branch_keys[branch] = ticket.key
+
+    for key, issue in index.items():
+        t = tickets[key]
         body = issue.get("body") or ""
         t.details = (t.details + "\n" + body).strip()
         deps = re.search(r"^(?:#+\s*)?(?:dependencies|depends on)\s*:\s*([^\n]+)", body, re.IGNORECASE | re.MULTILINE)
@@ -131,6 +141,7 @@ def github_queue(tickets, cfg, issues, pulls, landed=None):
         if direct and landed and not merged and issue["state"] == "closed":
             merged = landed(direct[1])
         opened = [p for p in related if p["state"] == "open"]
+        t.open_pr_urls = sorted(p["html_url"] for p in opened)
         t.done = issue["state"] == "closed" and merged
         if issue["state"] == "closed" and not t.done:
             t.reason = "closed without merge evidence"
