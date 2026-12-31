@@ -121,10 +121,13 @@ class SelectedBatch:
 
     def revision(self, key):
         entries = self.entries()
+        item = entries[key]
+        require(item["selected"], f"Active item {key} was removed from the selected batch. "
+                "Use skip to continue, or restore and verify it again")
         completed = self.completed(entries)
-        require(all(dep in completed for dep in entries[key]["after"]),
+        require(all(dep in completed for dep in item["after"]),
                 "Selected item's prerequisites require completed verification")
-        return definition(entries[key])
+        return definition(item)
 
 
 def definition(item):

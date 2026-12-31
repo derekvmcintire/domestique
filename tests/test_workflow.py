@@ -16,7 +16,7 @@ from urllib.error import HTTPError
 PLUGIN = Path(__file__).resolve().parents[1] / "plugin"
 sys.path.insert(0, str(PLUGIN))
 from domestique import options, parser
-from engine import workspace
+from engine import batch, workspace
 from engine.github import GitHub, update_body
 from engine.jira import Jira, JiraError
 from engine.project import configure, discover, doctor, git, read_config, validate
@@ -1520,6 +1520,134 @@ class Repo(unittest.TestCase):
         self.assertEqual(state["attempted"], ["ITEM-1", "SECOND", "THIRD"])
         self.assertEqual([task["key"] for task in state["outcomes"]], ["ITEM-1", "SECOND"])
         self.assertEqual(read_config(self.root), cfg)
+
+    def test_selected_batch_removal_requires_confirmation_and_preserves_work(self):
+        accepted = {"id": "ACCEPTED", "title": "Prior work", "instructions": "Synthetic prior", "after": []}
+        first = {"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []}
+        second = {"id": "SECOND", "title": "Independent", "instructions": "Synthetic second", "after": ["ACCEPTED"]}
+        dependent = {"id": "DEPENDENT", "title": "Dependent", "instructions": "Synthetic dependent", "after": ["FIRST"]}
+
+        def payload(*items):
+            return json.dumps(items).encode()
+
+        started = json.loads(self.cli("batch", input=payload(accepted, first, second, dependent)).stdout)
+        run = started["run"]
+        evidence = self.root.parent / "evidence.md"
+        evidence.write_text("Reviewed")
+        finish = ("finish", run, "--reviewed", str(evidence))
+        revise = ("batch", "--resume", run)
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli(*finish).returncode, 0)
+        active = json.loads(self.cli("next", run).stdout)["workspace"]
+        self.assertEqual(active["key"], "FIRST")
+        path = Path(active["path"])
+        (path / "change").write_text("Preserve this edit")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        batch_file = self.run.store / "batches" / (run + ".json")
+        reviewed_before = batch_file.read_bytes()
+        status_before = self.cli("status", run).stdout
+        refs_before = git(self.root, "show-ref")
+
+        preview = json.loads(self.cli(*revise, "--plan", input=payload(second)).stdout)
+        self.assertTrue(preview["active_changed"])
+        self.assertEqual(preview["changes"]["FIRST"], ["selected"])
+        self.assertEqual(preview["order"], ["SECOND"])
+        blocked = self.cli(*revise, input=payload(second))
+        self.assertEqual(blocked.returncode, 2, blocked.stderr)
+        self.assertIn(b"Review and accept the changed active item", blocked.stderr)
+        self.assertEqual(batch_file.read_bytes(), reviewed_before)
+        self.assertEqual(self.cli("status", run).stdout, status_before)
+        self.assertEqual(git(self.root, "show-ref"), refs_before)
+
+        applied = self.cli(*revise, "--accept-active-changes", input=payload(second))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        for command in (finish, ("verify", run)):
+            blocked = self.cli(*command)
+            self.assertEqual(blocked.returncode, 2, blocked.stderr)
+            self.assertIn(b"FIRST was removed", blocked.stderr)
+            self.assertIn(b"Use skip to continue", blocked.stderr)
+        restored = self.cli(*revise, "--accept-active-changes", input=payload(first, second, dependent))
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertIn(b"Verify the current selected item", self.cli(*finish).stderr)
+
+        applied = self.cli(*revise, "--accept-active-changes", input=payload(second, dependent))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        skipped = self.cli("skip", run, "--reason", "Removed from reviewed list")
+        self.assertEqual(skipped.returncode, 0, skipped.stderr)
+        self.assertEqual((path / "change").read_text(), "Preserve this edit")
+        self.assertEqual(json.loads(self.cli("next", run).stdout)["ticket"]["key"], "SECOND")
+        self.assertEqual(self.cli("verify", run).returncode, 0)
+        self.assertEqual(self.cli(*finish).returncode, 0)
+        completed = json.loads(self.cli("next", run).stdout)
+        self.assertEqual(completed["skipped"]["DEPENDENT"], "needs FIRST")
+        self.assertEqual([(item["key"], item["phase"]) for item in completed["outcomes"]],
+                         [("ACCEPTED", "local"), ("FIRST", "skipped"), ("SECOND", "local")])
+
+    def batch_removal_fixture(self):
+        first = {"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []}
+        second = {"id": "SECOND", "title": "Second", "instructions": "Synthetic second", "after": []}
+        selected = json.dumps([first, second]).encode()
+        remaining = json.dumps([second]).encode()
+        started = self.cli("batch", input=selected)
+        self.assertEqual(started.returncode, 0, started.stderr)
+        run = json.loads(started.stdout)["run"]
+        self.run.load(run)
+        return run, selected, remaining
+
+    def test_selected_batch_restoring_legacy_omission_requires_verification(self):
+        run, selected, _ = self.batch_removal_fixture()
+        self.assertTrue(self.run.check()["passed"])
+        source = self.run.selected_batch()
+        entries = source.entries()
+        # Older versions persisted the omission while retaining the active verification.
+        entries["FIRST"]["selected"] = False
+        source.path.write_text(json.dumps(entries), encoding="utf-8")
+
+        restored = self.cli("batch", "--resume", run, "--accept-active-changes", input=selected)
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        with self.assertRaisesRegex(ValueError, "Verify the current selected item"):
+            self.run.finish("Reviewed", False, False)
+        self.assertTrue(self.run.check()["passed"])
+        self.assertEqual(self.run.finish("Reviewed", False, False)["phase"], "local")
+
+    def test_selected_batch_removal_supersedes_verification_even_after_restoration(self):
+        run, selected, remaining = self.batch_removal_fixture()
+        verify = workspace.verify
+
+        def revise_during_verification(*args):
+            for payload in (remaining, selected):
+                revised = self.cli("batch", "--resume", run, "--accept-active-changes", input=payload)
+                self.assertEqual(revised.returncode, 0, revised.stderr)
+            return verify(*args)
+
+        paused_verify = patch.object(workspace, "verify", side_effect=revise_during_verification)
+        with paused_verify, self.assertRaisesRegex(ValueError, "Verification was superseded"):
+            self.run.check()
+        with self.assertRaisesRegex(ValueError, "Verify the current selected item"):
+            self.run.finish("Reviewed", False, False)
+        self.assertTrue(self.run.check()["passed"])
+        self.assertEqual(self.run.finish("Reviewed", False, False)["phase"], "local")
+
+    def test_selected_batch_cannot_be_removed_during_finish(self):
+        run, _, remaining = self.batch_removal_fixture()
+        self.assertTrue(self.run.check()["passed"])
+        read_revision = batch.SelectedBatch.revision
+
+        def read_then_attempt_removal(source, key):
+            revision = read_revision(source, key)
+            blocked = self.cli("batch", "--resume", run, "--accept-active-changes", input=remaining)
+            self.assertEqual(blocked.returncode, 2, blocked.stderr)
+            self.assertIn(b"Cannot lock", blocked.stderr)
+            self.assertTrue(source.entries()["FIRST"]["selected"])
+            return revision
+
+        with patch.object(batch.SelectedBatch, "revision", autospec=True,
+                          side_effect=read_then_attempt_removal):
+            self.assertEqual(self.run.finish("Reviewed", False, False)["phase"], "local")
+        revised = self.cli("batch", "--resume", run, input=remaining)
+        self.assertEqual(revised.returncode, 0, revised.stderr)
+        state = json.loads(self.cli("status", run).stdout)
+        self.assertEqual([(item["key"], item["phase"]) for item in state["outcomes"]], [("FIRST", "local")])
 
     def test_selected_batch_partial_completion_keeps_dependency_blocked(self):
         items = [{"id": "FIRST", "title": "First", "instructions": "Synthetic first", "after": []},

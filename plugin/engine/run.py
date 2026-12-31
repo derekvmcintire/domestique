@@ -102,13 +102,19 @@ class Run:
                        "resume": False, "limit": None}
             self.data = {"config": self.cfg, "options": options, "attempted": [], "outcomes": [],
                          "active": None, "id": uuid.uuid4().hex, "batch": True}
+        if updating and not plan and self.data["active"]:
+            with self.locked_current():
+                return self._prepare_batch(items, plan=plan, updating=updating, accept_active=accept_active)
+        return self._prepare_batch(items, plan=plan, updating=updating, accept_active=accept_active)
+
+    def _prepare_batch(self, items, *, plan, updating, accept_active):
         batch_source = self.selected_batch()
         previous = batch_source.entries() if updating else {}
         completed = batch_source.completed(previous)
         reviewed = batch.reconcile(items, previous, completed, namespace=self.data["id"], updating=updating)
         changed = batch.changes(previous, reviewed)
         active = self.data["active"]["key"] if self.data["active"] else None
-        active_changed = bool(set(changed.get(active, ())) - {"selected"})
+        active_changed = bool(changed.get(active))
         tickets = batch.snapshot(reviewed, completed)
         choices = select(tickets, self.data["options"], ws.branches(self.root),
                          self.data["attempted"], "outside selected list")
@@ -122,13 +128,16 @@ class Run:
             return overview
         require(not active_changed or accept_active, "Review and accept the changed active item first")
         if active_changed:
-            with self.locked_current() as (task, _):
-                supporting.discard(self.store, task)
-                save(batch_source.path, reviewed)
-        else:
-            if not updating:
-                git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
-            save(batch_source.path, reviewed)
+            task = self.data["active"]
+            supporting.discard(self.store, task)
+            ws.clear_verification(task)
+            task.pop("verification_attempt", None)
+            if task["phase"] == "verified":
+                task["phase"] = "working"
+            self.save()
+        if not updating:
+            git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
+        save(batch_source.path, reviewed)
         self.provider = batch_source
         if updating:
             return overview
@@ -369,12 +378,12 @@ class Run:
         with self.locked_current() as (task, path):
             require(not task.get("base_branch") or task["phase"] in ("working", "waiting", "verified"),
                     "Reconcile the recorded stack publication with finish")
+            source = self.selected_batch() if self.data.get("batch") else None
+            revision = source.revision(task["key"]) if source else None
             task.pop("need", None)
             task.update(phase="working", verification_attempt=attempt)
             ws.clear_verification(task)
             self.save()
-            source = self.selected_batch() if self.data.get("batch") else None
-            revision = source.revision(task["key"]) if source else None
             self.scorecard.record(task, "verify", attempt)
 
         passed = False
@@ -427,6 +436,9 @@ class Run:
         require(draft == options["draft"] and ready == options.get("ready", False),
                 "Delivery mode differs from start")
         require(evidence.strip(), "Supply acceptance evidence after review")
+        if self.data.get("batch"):
+            revision = self.selected_batch().revision(task["key"])
+            require(task.get("batch_revision") == revision, "Verify the current selected item first")
         recovering = task.get("base_branch") and task["phase"] in ("publishing", "committed", "published")
         if recovering:
             require(task["evidence"] == evidence and task["partial"] == partial,
@@ -446,9 +458,6 @@ class Run:
                 require(verdict != "Fix first" and not review_notes["review"]["findings"].get("defects"),
                         "Fix first. Resolve review defects and failed acceptance checks before delivery")
                 require(verdict == "Ship" or partial, "Use partial delivery for deferred review evidence")
-        if self.data.get("batch"):
-            revision = self.selected_batch().revision(task["key"])
-            require(task.get("batch_revision") == revision, "Verify the current selected item first")
         supporting.discard(self.store, task)
         task.update(evidence=evidence, partial=partial)
         if not (draft or ready):
