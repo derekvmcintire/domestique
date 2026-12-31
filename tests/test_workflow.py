@@ -1549,9 +1549,10 @@ class Repo(unittest.TestCase):
                 patch("engine.queue.matches_pull") as match, patch.object(GitHub, "publish") as publish:
             for flags in (("#3", "--plan"), ("#3",), ("#1", "#2", "--stacked", "--plan"),
                           ("#1", "#2", "--stacked", "--draft")):
-                with self.subTest(flags=flags):
-                    with self.assertRaisesRegex(ValueError, r"Branch collision for aw/issue-1: #1 and ISSUE-1"):
-                        runner.begin(opts(*flags))
+                with self.subTest(flags=flags), self.assertRaisesRegex(
+                    ValueError, r"Branch collision for aw/issue-1: #1 and ISSUE-1"
+                ):
+                    runner.begin(opts(*flags))
             match.assert_not_called()
             publish.assert_not_called()
         self.assertFalse(runner.store.exists())
