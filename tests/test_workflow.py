@@ -432,6 +432,50 @@ class Repo(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(self.root, {**cfg, **override})
 
+    def test_starter_previews_match_ci_and_register_only_approved_guidance(self):
+        setup = PLUGIN / "skills/setup-workflow"
+        self.assertIn("](references/starter-standards.md)", (setup / "SKILL.md").read_text())
+        examples = (setup / "references/starter-standards.md").read_text()
+        previews = re.findall(r"^```markdown\n(.*?)^```", examples, re.MULTILINE | re.DOTALL)
+        self.assertEqual(len(previews), 2)
+        workflow = self.root / ".github/workflows/checks.yml"
+        workflow.parent.mkdir(parents=True)
+        starter = self.root / "docs/engineering-standards.md"
+        original = read_config(self.root)
+        cases = [[("test", ".", "python -m pytest -q tests", "tests/test_total.py")],
+                 [("api", "api", "python -m pytest -q", "api/tests/test_total.py"),
+                  ("importer", "importer", "python -m unittest discover -s tests", "importer/tests/test_row.py")]]
+        for jobs, preview in zip(cases, previews):
+            lines = ["name: Checks", "on: push", "jobs:"]
+            for job, directory, command, test_path in jobs:
+                lines.extend([f"  {job}:", "    runs-on: ubuntu-latest", "    steps:",
+                              f"      - run: {command}", f"        working-directory: {directory}"])
+                example_test = self.root / test_path
+                example_test.parent.mkdir(exist_ok=True, parents=True)
+                if directory == "importer":
+                    example_test.write_text("import unittest\n\nclass RowTest(unittest.TestCase):\n"
+                                            "    def test_row(self):\n        self.assertEqual(1, 1)\n")
+                else:
+                    example_test.write_text("def test_total():\n    assert sum([2, 3]) == 5\n")
+                self.assertIn(f"`{job}` job", preview)
+                self.assertIn(f"`{command}`", preview)
+                if directory != ".":
+                    rule = next(line for line in preview.splitlines() if f"In `{directory}/`" in line)
+                    self.assertIn(command, rule)
+                    self.assertIn(test_path, rule)
+            workflow.write_text("\n".join(lines) + "\n")
+            relative = str(workflow.relative_to(self.root))
+            self.assertIn(relative, discover(self.root)["ci"])
+            self.assertIn(relative, preview)
+            self.assertFalse(starter.exists())
+            self.assertEqual(read_config(self.root), original)
+        starter.write_text(previews[1])
+        approved = {**original, "documents": [*original["documents"], str(starter.relative_to(self.root))]}
+        self.proposal.write_text(json.dumps(approved))
+        configure(self.root, self.proposal, True)
+        self.assertEqual(read_config(self.root), approved)
+        self.assertEqual(starter.read_text(), previews[1])
+
     def seed_guidance_project(self):
         guide = self.root / "services/sync/docs/guide.md"
         guide.parent.mkdir(parents=True)
