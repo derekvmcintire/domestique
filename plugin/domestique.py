@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from engine import VERSION
+from engine.merge_preview import preview as preview_merges
 from engine.project import configure, discover, doctor, git, read_config, require
 from engine.queue import KEY
 from engine.report import report
@@ -22,6 +23,9 @@ def parser():
     setup.add_argument("proposal", type=Path)
     setup.add_argument("--replace", action="store_true")
     sub.add_parser("doctor")
+    merges = sub.add_parser("preview-merges", allow_abbrev=False)
+    merges.add_argument("numbers", nargs="+", type=int, help="Explicit GitHub PR numbers")
+    merges.add_argument("--after", action="append", default=[], metavar="PR:PREREQUISITE")
     context = sub.add_parser("context", allow_abbrev=False)
     context.add_argument("run")
     material = context.add_mutually_exclusive_group()
@@ -124,6 +128,8 @@ def execute(args):
     if args.action == "report":
         return report(root, args)
     cfg = read_config(root)
+    if args.action == "preview-merges":
+        return preview_merges(root, cfg, args.numbers, args.after)
     runner = Run(root, cfg)
     if args.action == "doctor":
         return {**doctor(root, cfg), "provider": cfg["provider"],

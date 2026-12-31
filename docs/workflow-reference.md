@@ -110,6 +110,18 @@ Finding groups are `defects`, `suggestions`, `coverage_gaps` and `unknowns`. Eac
 
 The report recommends **Fix first** for blocker or high-severity confirmed defects, unmet criteria or checks that show a product failure. Otherwise it recommends **Verify further** for missing acceptance evidence, coverage gaps, unknowns or outstanding checks. **Ship** requires evidence that every in-scope criterion was met. A report without structured review evidence shows that a recommendation is unavailable.
 
+## Preview a merge order
+
+Ask `$review-work` to preview a specific list of open PRs against their common target. Or run the following from the configured checkout using the installed CLI path:
+
+```sh
+python3 "$DM" preview-merges 12 18 23 --after 18:12
+```
+
+This example requires PR 12 before PR 18. The preview reads the selected PRs from the GitHub origin, records the target and head SHAs, and fetches their refs into a disposable repository. Changed or unavailable refs yield an unavailable comparison. Head ancestry and linked tickets in the configured GitHub queue on its base branch supply ordering constraints. For other trackers, PR-body declarations or dependencies known to the maintainer, supply each additional edge with `--after PR:PREREQUISITE`. Resolve outstanding prerequisites outside the selection before using an order.
+
+The tool tests up to 24 dependency-compatible orders, preferring the selection order. For each order it starts at the recorded target and performs cumulative Git merges. A failed merge with unmerged entries records the first conflicting PR and its paths. `recommended` contains the first clean order when one exists. `exhaustive: false` means more orders remain untested. The result describes Git's built-in merge behavior at those revisions. Integration tests, repository-specific merge drivers, merge queues and remote branch protection require separate evidence.
+
 ## Inspect or recover a run
 
 Run the engine from the original checkout. In these examples, `DM` is the absolute path to the clone’s `plugin/domestique.py`, and `RUN` is the run ID reported by the agent.
