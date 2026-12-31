@@ -578,9 +578,9 @@ class Repo(unittest.TestCase):
         self.assertEqual(read_config(self.root), {**legacy, "allow_ready_prs": True})
 
     def test_doctor_reports_missing_nul_delimited_worktree_listing(self):
-        with patch("engine.project.git", side_effect=ValueError("unknown switch z")) as run_git:
-            with self.assertRaisesRegex(ValueError, r"worktree list --porcelain -z.*Git 2\.36 or newer"):
-                doctor(self.root, self.cfg)
+        with patch("engine.project.git", side_effect=ValueError("unknown switch z")) as run_git, \
+                self.assertRaisesRegex(ValueError, r"worktree list --porcelain -z.*Git 2\.36 or newer"):
+            doctor(self.root, self.cfg)
         run_git.assert_called_once_with(self.root, "worktree", "list", "--porcelain", "-z")
         self.assertEqual(worktrees(self.root), {"main": self.root})
         self.assertFalse(self.run.store.exists())
