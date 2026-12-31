@@ -23,6 +23,19 @@ In a fresh seed library, recommend the existing Markdown queue, `main`, the exis
 
 Open setup again in the configured Markdown project. For an optional change, offer “Choose a different source” and “Skip and keep the Markdown queue.” Do the same for any other open choice. With all changes skipped, the proposal matches the saved config, configure reports `unchanged`, and the queue preview still lists SEED-01. Keep existing filters, checks and PR permissions throughout a rerun unless the maintainer selects a change.
 
+## Upgrade a draft-only configuration
+
+Start with a GitHub project whose saved config includes `"allow_drafts": true` and omits `allow_ready_prs`. Ask which PR modes to allow before showing the approval preview. Choosing **Both** adds the following settings to the proposal.
+
+```json
+{
+  "allow_drafts": true,
+  "allow_ready_prs": true
+}
+```
+
+If the maintainer chooses Skip, keep the saved config as written. An omitted `allow_ready_prs` keeps ready publication disabled.
+
 ## Defer a consequential visual standard
 
 The maintainer wants to postpone choosing the inventory screen's visual reference. Offer “Record a revisit condition” and “Continue without a note.” If they choose the note, show the destination, audience and proposed sentence: “Revisit the visual reference when a ticket explicitly requires consistency with the existing inventory screen.” Save it only after approval in the project's registered guidance.
