@@ -2,8 +2,15 @@
 import hashlib
 import os
 import subprocess
+import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 from .project import git, require
 
@@ -25,6 +32,23 @@ def worktrees(root):
         if "branch" in fields:
             result[fields["branch"].removeprefix("refs/heads/")] = Path(fields["worktree"])
     return result
+
+
+@contextmanager
+def ticket_lock(store, branch):
+    lock = store / "locks" / (branch.split("/")[1] + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the lock file in place so every process uses the same file.
+    with lock.open("a+b") as stream:
+        try:
+            if sys.platform == "win32":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError(f"Cannot lock {branch}; another operation may be in progress: {exc}") from exc
+        yield
 
 
 def check_identity(root, task):
