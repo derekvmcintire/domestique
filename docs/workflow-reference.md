@@ -8,6 +8,38 @@ Review the proposed Markdown backlog rows, GitHub issue drafts or self-contained
 
 ## Queue rules
 
+Domestique checks tickets in the order below and picks the first eligible one. To see the current order and why tickets were skipped, run `$start-work --plan --until-blocked` in Codex or `/domestique:start-work --plan --until-blocked` in Claude Code. The preview reflects current dependencies. Domestique checks the queue again before picking the next ticket in a run.
+
+| Work source | Automatic selection order |
+|---|---|
+| Markdown | Read rows from top to bottom, regardless of ticket number. |
+| GitHub Issues | Start with the lowest issue number. |
+| GitHub Issues with a populated Markdown backlog | Follow row order. Only rows with a matching GitHub issue can be selected automatically. |
+| GitHub Project | Follow the single-select `Priority` field’s option order, then ascending issue number. Unset priorities come last. |
+| [Jira Cloud](#jira-cloud) | Use `jira.order` to sort by highest priority, oldest first or newest first. Break ties by ascending issue key. |
+| Pasted task (`--task`) | Work directly on the supplied task. There is no queue to sort. |
+
+**Naming tickets** such as `$start-work #42 #17` limits selection to those tickets in the order given. You can request an issue outside the board’s `Todo` column or the Markdown list, or a Jira key outside the saved filter. Domestique still checks prerequisites, manual work, assignments and other eligibility rules. A GitHub board status such as `Blocked` alone won't prevent an explicit request.
+
+### GitHub Project example
+
+Suppose the board’s `Priority` options are ordered `P0`, `P1`, `P2`. To change which priority comes first, reorder the field options. Moving cards up or down within a column has no effect. Assume all issues below are unassigned and have no existing branches or PRs.
+
+| Issue | Status | Priority | Prerequisite |
+|---|---|---|---|
+| #10 | Todo | P0 | #15 |
+| #11 | Todo | P1 | — |
+| #12 | Todo | P1 | — |
+| #13 | Todo | Unset | — |
+| #14 | Blocked | P0 | — |
+| #15 | Todo | P2 | — |
+
+The preview lists **#11, #12, #15, #13** as eligible, in that order. #11 wins the P1 tie by issue number. #14 is outside `Todo`. #10 must wait for #15, and #15 keeps its own P2 priority. Once #15 has the [required completion evidence](#why-a-ticket-might-be-skipped), #10 leads the next automatic selection if it’s still eligible.
+
+### Configuring eligibility
+
+Schema 1 requires both `manual_labels` and `blocked_labels`. Only Jira uses them. Set each to `[]` to disable label filtering.
+
 - **Markdown.** Give each row a unique key, prerequisites and an outcome. Use full dependency keys or comma-separated numbers with the same prefix. References and status are optional. Rows marked `blocked`, `in progress` or `manual` stay out of automatic selection. Mark accepted work `done` in the original checkout to unblock its dependents. See the [backlog template](../plugin/templates/backlog.md).
 - **GitHub Issues.** Prefix an issue title with a key such as `[APP-01]` to match a Markdown backlog row. When a backlog is configured, its order guides automatic selection. Otherwise, issues are considered by ascending number. Without a Project, the queue uses open/closed state, assignment, dependency and completion evidence, and existing branches and PRs. Issue labels have no effect on eligibility or completion, including when a saved configuration contains label filters. You can also request a specific issue by number.
 - **GitHub Projects.** Set `provider` to `github`, leave `backlog` empty and set `github_project` to a user or organization board URL ending in `/projects/NUMBER`. Your `gh` session needs read access to the board. Automatic selection takes unarchived repository issues in `Todo`, following the board’s Priority option order. Unset priorities go last, and issue number breaks ties.
