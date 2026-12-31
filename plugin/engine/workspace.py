@@ -83,6 +83,11 @@ def fingerprint(path):
     return digest.hexdigest()
 
 
+def clear_verification(task):
+    for field in ("fingerprint", "results", "verification_passed", "batch_revision", "verified_tree"):
+        task.pop(field, None)
+
+
 def verify(path, task, checks):
     task["phase"] = "working"
     before = fingerprint(path)
@@ -93,6 +98,7 @@ def verify(path, task, checks):
                 code = subprocess.run(args, cwd=path, check=False, stdin=subprocess.DEVNULL, stdout=log,
                                       stderr=subprocess.STDOUT, timeout=900).returncode
             except (OSError, subprocess.TimeoutExpired) as exc:
+                results.append({"command": args, "returncode": None})
                 return {"passed": False, "checks": results, "failure": str(exc)}
             results.append({"command": args, "returncode": code})
             if code:
