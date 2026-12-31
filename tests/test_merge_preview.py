@@ -39,22 +39,33 @@ class MergePreview(unittest.TestCase):
         git(self.repo, "commit", "-am", f"Change {number}")
         sha = git(self.repo, "rev-parse", "HEAD")
         git(self.repo, "update-ref", f"refs/pull/{number}/head", sha)
-        self.pulls[number] = {"number": number, "state": "open", "head": {"sha": sha},
+        self.pulls[number] = {"number": number, "state": "open", "merged_at": None,
+                              "head": {"sha": sha, "ref": f"change-{number}"},
                               "base": {"ref": "main", "sha": self.base, "repo": {"full_name": "example/project"}},
                               "html_url": f"https://example.org/pull/{number}"}
         git(self.repo, "checkout", "main")
         return sha
 
-    def run_preview(self, *args):
-        def api(path):
+    def run_preview(self, *args, issues=None, queue_pulls=None):
+        config = {"repository": "", "provider": "markdown"}
+        if issues is not None:
+            config.update(provider="github", base="main", backlog="")
+
+        def api(path=""):
+            if not path:
+                return json.dumps({"full_name": "example/project", "default_branch": "main"})
             return json.dumps(self.pulls[int(path.rsplit("/", 1)[1])])
+
+        def pages(path):
+            return issues if path.startswith("/issues?") else queue_pulls
 
         def local_compare(remote, *options):
             self.assertEqual(remote, "https://github.com/example/project.git")
             return compare(str(self.repo), *options)
 
         with patch.object(Path, "cwd", return_value=self.repo), patch.object(GitHub, "api", side_effect=api), \
-                patch("domestique.read_config", return_value={"repository": "", "provider": "markdown"}), \
+                patch.object(GitHub, "pages", side_effect=pages), \
+                patch("domestique.read_config", return_value=config), \
                 patch("engine.merge_preview.compare", side_effect=local_compare):
             return execute(parser().parse_args(["preview-merges", *args]))
 
@@ -100,6 +111,45 @@ class MergePreview(unittest.TestCase):
         self.assertEqual(self.run_preview("1")["status"], "unavailable")
         self.pulls[2]["base"]["ref"] = "release"
         self.assertEqual(self.run_preview("2", "3")["status"], "unavailable")
+
+    def test_ambiguous_github_ticket_links_only_block_affected_selection(self):
+        self.head(1, "Item 0\n", "First child PR\n")
+        self.head(2, "Item 6\n", "Second child PR\n")
+        self.head(3, "Item 19\n", "Prerequisite\n")
+        self.head(4, "Item 12\n", "Independent\n")
+        self.pulls[1]["body"] = self.pulls[2]["body"] = "Closes #12"
+        self.pulls[3]["body"] = "Closes #11"
+        issues = [{"number": 11, "title": "[XX-11] Parent", "state": "open"},
+                  {"number": 12, "title": "[XX-12] Child", "state": "open", "body": "Depends on: #11"}]
+        pulls = list(self.pulls.values())
+        self.file.write_text("Keep local changes")
+        refs = git(self.repo, "show-ref")
+        reasons = set()
+        for response in (pulls, list(reversed(pulls))):
+            for selection in (("1",), ("2",), ("1", "2")):
+                with self.subTest(selection=selection, first_pr=response[0]["number"]):
+                    blocked = self.run_preview(*selection, issues=issues, queue_pulls=response)
+                    self.assertEqual(blocked["status"], "unavailable", blocked)
+                    self.assertIsNone(blocked.get("recommended"))
+                    self.assertIn("Ambiguous PR links for XX-12", blocked["reason"])
+                    self.assertIn(self.pulls[1]["html_url"], blocked["reason"])
+                    self.assertIn(self.pulls[2]["html_url"], blocked["reason"])
+                    reasons.add(blocked["reason"])
+
+        self.assertEqual(len(reasons), 1)
+        independent = self.run_preview("4", issues=issues, queue_pulls=pulls)
+        self.assertEqual(independent["status"], "clean", independent)
+        self.assertEqual(independent["recommended"], (4,))
+
+        self.pulls[2]["body"] = ""
+        unresolved = self.run_preview("1", issues=issues, queue_pulls=pulls)
+        self.assertIn("Unresolved prerequisite XX-11", unresolved["reason"])
+        ordered = self.run_preview("1", "3", issues=issues, queue_pulls=pulls)
+        self.assertEqual(ordered["status"], "clean", ordered)
+        self.assertEqual(ordered["recommended"], (3, 1))
+        self.assertEqual(ordered["prerequisites"][1], [3])
+        self.assertEqual(git(self.repo, "show-ref"), refs)
+        self.assertEqual(self.file.read_text(), "Keep local changes")
 
     def test_queue_dependencies_need_selected_or_completed_prerequisites(self):
         pulls = {1: {"html_url": "one"}, 2: {"html_url": "two"}}

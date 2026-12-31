@@ -23,6 +23,7 @@ class Ticket:
     pr: str = ""
     automatic: bool = True
     url: str = ""
+    open_pr_urls: list[str] = field(default_factory=list)
 
     @property
     def branch(self):
@@ -140,6 +141,7 @@ def github_queue(tickets, cfg, issues, pulls, landed=None):
         if direct and landed and not merged and issue["state"] == "closed":
             merged = landed(direct[1])
         opened = [p for p in related if p["state"] == "open"]
+        t.open_pr_urls = sorted(p["html_url"] for p in opened)
         t.done = issue["state"] == "closed" and merged
         if issue["state"] == "closed" and not t.done:
             t.reason = "closed without merge evidence"
