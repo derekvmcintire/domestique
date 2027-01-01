@@ -21,10 +21,14 @@ def snapshot(root, cfg, number):
         ref = pull[side]
         require((ref.get("repo") or {}).get("full_name", "").lower() == repo,
                 "Both PR branches must belong to the configured repository")
-        branch, sha = ref["ref"], ref["sha"]
+        branch = ref["ref"]
         git(root, "check-ref-format", "refs/heads/" + branch)
-        require(re.fullmatch("[a-f0-9]{40}", sha) and ws.remote_sha(root, branch) == sha,
-                f"PR {side} moved or is missing")
+        sha = ws.remote_sha(root, branch)
+        require(re.fullmatch("[a-f0-9]{40}", sha), f"PR {side} branch is missing")
+        # The PR can report a stale base SHA after another PR advances the target.
+        # Use the live target tip, but require the head to match the selected PR.
+        if side == "head":
+            require(ref["sha"] == sha, "PR head moved")
         result[side] = sha
         result[side + "_ref"] = branch
     require(result["head_ref"] != result["base_ref"], "Expected distinct PR branches")

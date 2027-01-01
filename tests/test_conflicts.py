@@ -27,6 +27,7 @@ class ConflictRepair(unittest.TestCase):
         git(self.root, "init", "--bare", str(self.remote))
         git(self.root, "remote", "add", "origin", str(self.remote))
         self.change("initial")
+        self.reported_base = git(self.root, "rev-parse", "HEAD")
         git(self.root, "checkout", "-b", "feature")
         self.change("feature")
         git(self.root, "checkout", "main")
@@ -44,7 +45,8 @@ class ConflictRepair(unittest.TestCase):
 
         def ref(name):
             repo = "fork/project" if self.fork and name == "feature" else self.cfg["repository"]
-            return {"ref": name, "sha": git(self.remote, "rev-parse", name), "repo": {"full_name": repo}}
+            sha = self.reported_base if name == "main" else git(self.remote, "rev-parse", name)
+            return {"ref": name, "sha": sha, "repo": {"full_name": repo}}
 
         return json.dumps({"number": 42, "draft": True, "state": "open",
                            "html_url": "https://example.org/pull/42",
@@ -69,6 +71,7 @@ class ConflictRepair(unittest.TestCase):
 
     def test_updates_only_feature_and_preserves_checkout(self):
         self.prepare()
+        self.assertNotEqual(self.info["base"], self.reported_base)
         result = self.invoke(*self.args)
         self.assertEqual(result["status"], "updated")
         self.assertEqual(git(self.remote, "rev-parse", "feature"), result["sha"])
@@ -103,6 +106,18 @@ class ConflictRepair(unittest.TestCase):
             self.invoke(*self.args)
         self.assertEqual(git(self.remote, "rev-parse", "feature"), self.info["base"])
         self.assertNotEqual(git(self.path, "rev-parse", "HEAD"), self.info["head"])
+
+    def test_target_advances_while_api_keeps_reporting_old_base(self):
+        self.prepare()
+        git(self.root, "checkout", "--detach", self.info["base"])
+        self.change("new target")
+        new_base = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "push", "origin", "HEAD:main")
+        with self.assertRaisesRegex(ValueError, "PR changed"):
+            self.invoke(*self.args)
+        self.assertEqual(git(self.remote, "rev-parse", "main"), new_base)
+        self.assertEqual(git(self.remote, "rev-parse", "feature"), self.info["head"])
+        self.assertEqual((self.path / self.file.name).read_text(), "feature and upstream\n")
 
     def test_lost_confirmation_preserves_delivered_commit(self):
         self.prepare()
