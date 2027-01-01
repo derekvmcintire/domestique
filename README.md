@@ -3,7 +3,10 @@
   <br>
   <img src="resources/domestique-wordmark.svg" width="400" alt="domestique">
 </p>
+  <p align="center">An open-source workflow automation toolkit.</p>
 
+----
+  
 **Skip the part of the prompt you write every time.**
 
 > Fix #86. Check how the other forms handle validation. Follow our coding standards, add a regression test, run our checks, and review the diff.
