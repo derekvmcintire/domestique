@@ -18,8 +18,8 @@ class ConflictRepair(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.remote = self.root / "origin.git"
         self.file = self.root / "shared file"
-        self.cfg = dict(repository="example/project", allow_drafts=True,
-                        checks=[[sys.executable, "-c", "pass"]])
+        self.cfg = {"repository": "example/project", "allow_drafts": True,
+                    "checks": [[sys.executable, "-c", "pass"]]}
         git(self.root, "init", "-b", "main")
         for key, value in [("user.name", "Example"), ("user.email", "test@example.org"),
                            ("commit.gpgsign", "false")]:
@@ -41,11 +41,14 @@ class ConflictRepair(unittest.TestCase):
 
     def api(self, endpoint):
         self.assertEqual(endpoint, "/pulls/42")
+
         def ref(name):
             repo = "fork/project" if self.fork and name == "feature" else self.cfg["repository"]
-            return dict(ref=name, sha=git(self.remote, "rev-parse", name), repo=dict(full_name=repo))
-        return json.dumps(dict(number=42, draft=True, state="open", html_url="https://example.org/pull/42",
-                               base=ref("main"), head=ref("feature")))
+            return {"ref": name, "sha": git(self.remote, "rev-parse", name), "repo": {"full_name": repo}}
+
+        return json.dumps({"number": 42, "draft": True, "state": "open",
+                           "html_url": "https://example.org/pull/42",
+                           "base": ref("main"), "head": ref("feature")})
 
     def invoke(self, *args):
         with patch.object(Path, "cwd", return_value=self.root), patch.object(GitHub, "api", side_effect=self.api), \
@@ -73,6 +76,7 @@ class ConflictRepair(unittest.TestCase):
                          self.info["head"] + " " + self.info["base"])
         self.assertEqual(git(self.remote, "rev-parse", "main"), self.info["base"])
         self.assertEqual(self.file.read_text(), "personal changes")
+        self.assertIsNone(result["retained"])
         self.assertFalse(self.path.exists())
 
     def test_clean_and_fork(self):
@@ -109,7 +113,7 @@ class ConflictRepair(unittest.TestCase):
                 raise ValueError("GitHub unavailable")
             return original(endpoint)
 
-        with patch.object(self, "api", side_effect=lose_confirmation):
-            with self.assertRaisesRegex(ValueError, f"Delivery unconfirmed.*{self.info['id']}"):
-                self.invoke(*self.args)
+        message = f"Delivery unconfirmed.*{self.info['id']}"
+        with patch.object(self, "api", side_effect=lose_confirmation), self.assertRaisesRegex(ValueError, message):
+            self.invoke(*self.args)
         self.assertEqual(git(self.path, "rev-parse", "HEAD"), git(self.remote, "rev-parse", "feature"))

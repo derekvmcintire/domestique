@@ -16,7 +16,7 @@ def snapshot(root, cfg, number):
     require(type(draft) is bool and cfg.get("allow_drafts" if draft else "allow_ready_prs"),
             "Project must enable delivery for this PR's draft or ready status")
     repo = cfg["repository"].lower()
-    result = dict(repository=repo, number=number, draft=draft, url=pull["html_url"])
+    result = {"repository": repo, "number": number, "draft": draft, "url": pull["html_url"]}
     for side in ("base", "head"):
         ref = pull[side]
         require((ref.get("repo") or {}).get("full_name", "").lower() == repo,
@@ -91,8 +91,9 @@ def deliver(root, cfg, info, path, tree):
         require(snapshot(root, cfg, number) == dict(info, head=sha), "Unexpected PR state")
     except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
         raise ValueError(f"Delivery unconfirmed. Compare {sha} in {path} with PR #{number}: {error}") from error
-    retained = str(path)
+    retained = None
     if git(path, "rev-parse", "HEAD") == sha and not git(path, "status", "--porcelain", "--ignored"):
         git(root, "worktree", "remove", str(path))
-        retained = None
+    else:
+        retained = str(path)
     return dict(checks, status="updated", url=info["url"], sha=sha, retained=retained)
