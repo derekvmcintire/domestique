@@ -32,7 +32,8 @@ class Packaging(unittest.TestCase):
                 self.assertTrue((skill.parent / "../../domestique.py").is_file())
 
             brief = base / "skills/project-brief/SKILL.md"
-            for resource in ("../../templates/requirements.md", "references/examples.md"):
+            for resource in ("../../templates/requirements.md", "references/examples.md",
+                             "references/interview-regression.md"):
                 self.assertIn(f"]({resource})", brief.read_text())
                 self.assertTrue((brief.parent / resource).is_file())
             breakdown = base / "skills/work-breakdown/SKILL.md"
