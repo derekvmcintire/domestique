@@ -84,6 +84,7 @@ Use these requests in Codex. In Claude Code, use the corresponding `/domestique:
 | `$start-work --ready`                 | Open a ready-for-review PR for the next eligible ticket.                                                                      |
 | `$start-work APP-01 --resume --draft` | Reopen earlier local work, verify it and publish a draft.                                                                     |
 | `$start-work #86 --revise --draft`    | Revise an existing Domestique draft.                                                                                          |
+| `$fix-conflicts #86`                  | Resolve conflicts on an open same-repository PR, run checks and push the merge commit to its branch.                          |
 | `$review-work #86`                    | Get review findings in chat without posting or editing.                                                                       |
 | `$review-work #86 --report`           | Write a self-contained local HTML walkthrough. Add `--review` for a read-only review and recommendation.                      |
 

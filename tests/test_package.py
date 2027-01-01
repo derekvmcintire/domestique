@@ -26,7 +26,7 @@ class Packaging(unittest.TestCase):
                 self.assertIn('VERSION = "' + meta["version"] + '"',
                               (base / "engine/__init__.py").read_text())
             for name in ("start-work", "setup-workflow", "workflow-doctor", "review-work", "project-brief",
-                         "work-breakdown"):
+                         "work-breakdown", "fix-conflicts"):
                 skill = base / "skills" / name / "SKILL.md"
                 self.assertIn(f"name: {name}\n", skill.read_text())
                 self.assertTrue((skill.parent / "../../domestique.py").is_file())

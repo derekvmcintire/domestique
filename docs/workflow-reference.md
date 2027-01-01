@@ -164,6 +164,14 @@ Finding groups are `defects`, `suggestions`, `coverage_gaps` and `unknowns`. Eac
 
 The report recommends **Fix first** for blocker or high-severity confirmed defects, unmet criteria or checks that show a product failure. Otherwise it recommends **Verify further** for missing acceptance evidence, coverage gaps, unknowns or outstanding checks. **Ship** requires evidence that every in-scope criterion was met. A report without structured review evidence shows that a recommendation is unavailable.
 
+## Resolve PR conflicts
+
+Use `$fix-conflicts #86` or `/domestique:fix-conflicts #86` for one open PR in the configured GitHub repository. The number identifies the PR, even when the project uses a different ticket provider. Both branches must belong to that repository. Draft PRs require `allow_drafts` and ready PRs require `allow_ready_prs`. A clean merge leaves the PR unchanged.
+
+The skill runs `python3 "$DM" fix-conflicts 86` and resolves the target into the PR head in a detached worktree. It reviews the staged result against both parents and supplies the repair ID and reviewed Git tree to `python3 "$DM" fix-conflicts 86 --publish-reviewed ID TREE`. Configured checks must pass on that tree. The command rechecks the PR and both branch tips before pushing the merge commit to the existing head branch. It leaves the PR open and its description unchanged. Earlier review notes and CI results apply only to their recorded revisions.
+
+If checks fail, keep the same worktree and repeat review after fixing the resolution. If delivery is uncertain, compare the worktree's HEAD with the GitHub PR head before retrying anything. Preserve the local commit if the PR moved. Ignored build outputs can leave a worktree behind even after successful delivery.
+
 ## Preview a merge order
 
 Ask `$review-work` to preview a specific list of open PRs against their common target. Or run the following from the configured checkout using the installed CLI path:
