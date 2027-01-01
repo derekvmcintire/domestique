@@ -4,6 +4,7 @@ line-length = 105
 
 [tool.ruff.lint.per-file-ignores]
 "tests/test_workflow.py" = ["E402"]
+"tests/test_conflicts.py" = ["E402"]
 "tests/test_merge_preview.py" = ["E402"]
 
 [tool.mypy]

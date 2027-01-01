@@ -8,6 +8,7 @@ from pathlib import Path
 
 from engine import VERSION
 from engine.attempts import compare_attempts
+from engine.conflicts import fix_conflicts
 from engine.merge_preview import preview as preview_merges
 from engine.project import configure, discover, doctor, git, read_config, require
 from engine.queue import KEY
@@ -32,6 +33,9 @@ def parser():
     setup.add_argument("proposal", type=Path)
     setup.add_argument("--replace", action="store_true")
     sub.add_parser("doctor")
+    repair = sub.add_parser("fix-conflicts", allow_abbrev=False)
+    repair.add_argument("number", type=int)
+    repair.add_argument("--publish-reviewed", nargs=2, metavar=("ID", "TREE"))
     merges = sub.add_parser("preview-merges", allow_abbrev=False)
     merges.add_argument("numbers", nargs="+", type=int, help="Explicit GitHub PR numbers")
     merges.add_argument("--after", action="append", default=[], metavar="PR:PREREQUISITE")
@@ -143,6 +147,8 @@ def execute(args):
     if args.action == "report":
         return report(root, args)
     cfg = read_config(root)
+    if args.action == "fix-conflicts":
+        return fix_conflicts(root, cfg, args.number, args.publish_reviewed)
     if args.action == "preview-merges":
         return preview_merges(root, cfg, args.numbers, args.after)
     runner = Run(root, cfg)
