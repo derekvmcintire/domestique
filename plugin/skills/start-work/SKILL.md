@@ -5,7 +5,7 @@ description: Implement a pasted task or Domestique tickets locally, preview work
 
 Run the installed [Domestique CLI](../../domestique.py) by absolute path from the project's original checkout. Below, `dm` means `python3 /absolute/path/domestique.py`.
 
-For queue work, use `dm start [IDs] [--next | --count N | --until-blocked] [--plan | --draft | --ready] [--resume | --revise]`. Choose named IDs or automatic selection. Quote GitHub numbers like `'#86'`. With a configured queue, the default is one ticket with local delivery. Use only requested flags, including the explicit delivery flag. Use `--ready` to open a ready-for-review PR. Resume or revise one ticket at a time. Use setup-workflow if configuration is missing. For `--plan`, report the preview and stop.
+For queue work, use `dm start [IDs] [--next | --count N | --until-blocked] [--plan | --estimate | --local | --draft | --ready] [--resume | --revise]`. Choose named IDs or automatic selection. Quote GitHub numbers like `'#86'`. With a configured queue, the default is one ticket. Pass the user’s explicit delivery flag, including `--local` for a local-only request. Otherwise let the CLI resolve the project’s `default_delivery` (local when omitted). Follow the returned `draft` and `ready` values for staging, verification and finish. Use `--ready` to open a ready-for-review PR. Resume or revise one ticket at a time. Use setup-workflow if configuration is missing. For `--plan`, report the preview and stop.
 
 `--no-delegate` is a start-work skill option for keeping implementation on the parent for the whole invocation. Pass it to the routing command only.
 
@@ -54,3 +54,9 @@ After the parent owns and inspects the active item, follow [implementation routi
 ## Ticket loop
 
 Follow [implementation, verification, and delivery](references/ticket-loop.md) from inspection through `dm next`. Check existing ownership on resume or revision. Keep delivery within the user's authorized mode and preserve the worktree if delivery is uncertain.
+
+## Usage previews and measurements
+
+For `--estimate`, run `dm start [selection] --estimate` or `dm batch --estimate` with the selected list. Report the eligible scope, comparable sample count, range or qualitative workload, planned route, and any model recommendation with its evidence. Stop after the preview. Future queue snapshots can change the scope. An ordinary start can return an automatic preview alongside its worktree. If it returns `approval_required` without a worktree, report the range and configured threshold. Repeat the original selection with `--approve-estimate` only after the user approves.
+
+Follow [usage observations](references/usage.md) when the host supplies measurements. Report the final scorecard's attributable demand and account allowance separately.

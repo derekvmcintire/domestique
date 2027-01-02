@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from engine import VERSION
@@ -14,6 +15,7 @@ from engine.project import configure, discover, doctor, git, read_config, requir
 from engine.queue import KEY
 from engine.report import report
 from engine.run import Run
+from engine.usage import observation
 
 
 def publication_flags(group):
@@ -65,18 +67,27 @@ def parser():
     selection.add_argument("--next", action="store_true")
     mode = start.add_mutually_exclusive_group()
     publication_flags(mode)
+    mode.add_argument("--local", action="store_true", help="Keep this run local")
     mode.add_argument("--plan", action="store_true")
+    mode.add_argument("--estimate", action="store_true", help="Preview scope and estimated usage")
+    start.add_argument("--allowance-json", help="Current host allowance observation for this preview")
+    start.add_argument("--approve-estimate", action="store_true")
     reuse = start.add_mutually_exclusive_group()
     reuse.add_argument("--resume", action="store_true")
     reuse.add_argument("--revise", action="store_true")
     batch = sub.add_parser("batch", allow_abbrev=False)
     batch.add_argument("--plan", action="store_true", help="Preview a list from stdin without writes")
+    batch.add_argument("--estimate", action="store_true")
+    batch.add_argument("--allowance-json", help="Current host allowance observation for this preview")
+    batch.add_argument("--approve-estimate", action="store_true")
     batch.add_argument("--resume", metavar="RUN", help="Review or reconcile a new list for an existing batch")
     batch.add_argument("--accept-active-changes", action="store_true")
     for name in ("next", "status", "task", "batch-item", "resume-task", "verify", "wait", "skip", "finish",
-                 "route-implementation"):
+                 "route-implementation", "record-usage"):
         s = sub.add_parser(name, allow_abbrev=False)
         s.add_argument("run")
+        if name == "record-usage":
+            s.add_argument("--ticket", required=True)
         if name == "batch-item":
             s.add_argument("--id", help="Read a specific selected item")
         if name == "wait":
@@ -84,7 +95,10 @@ def parser():
         if name == "skip":
             s.add_argument("--reason", required=True)
         if name in ("resume-task", "finish"):
-            publication_flags(s.add_mutually_exclusive_group())
+            delivery = s.add_mutually_exclusive_group()
+            publication_flags(delivery)
+            if name == "resume-task":
+                delivery.add_argument("--local", action="store_true", help="Keep this run local")
         if name == "finish":
             s.add_argument("--reviewed", required=True, help="File containing acceptance evidence",
                            type=Path)
@@ -99,6 +113,18 @@ def parser():
     return p
 
 
+def preview_allowance(raw, estimate):
+    allowance = None
+    if raw is not None:
+        require(estimate, "Supply an allowance with --estimate")
+        allowance = observation(json.loads(raw))
+        require(allowance["scope"] == "account", "Expected an account observation")
+        now = time.time()
+        if not allowance["observed_at"] <= now < min(allowance["reset_at"], allowance["observed_at"] + 300):
+            allowance = None
+    return allowance
+
+
 def options(args):
     if args.task_stdin or args.item_stdin:
         require(not (args.ids or args.count is not None or args.until_blocked or args.next
@@ -111,9 +137,11 @@ def options(args):
     require(not (args.resume or args.revise) or len(ids) == 1, "Resume one named ticket")
     if args.stacked:
         require(len(ids) >= 2 and len(set(ids)) == len(ids) and not (args.resume or args.revise)
-                and (args.draft or args.plan), "Stacked work needs ordered distinct tickets and --plan or --draft")
-    return {"ids": ids, "stacked": args.stacked, "draft": args.draft, "ready": args.ready,
-            "plan": args.plan, "revise": args.revise,
+                and (args.draft or args.plan or args.estimate), "Stacked work needs ordered distinct tickets and --plan or --draft")
+    allowance = preview_allowance(args.allowance_json, args.estimate)
+    return {"account_allowance": allowance, "ids": ids, "stacked": args.stacked, "draft": args.draft, "ready": args.ready,
+            "plan": args.plan or args.estimate, "estimate": args.estimate,
+            "approve_estimate": args.approve_estimate, "revise": args.revise,
             "resume": args.resume or args.revise,
             "limit": None if args.until_blocked else (args.count or len(ids) or 1)}
 
@@ -151,6 +179,10 @@ def execute(args):
         return fix_conflicts(root, cfg, args.number, args.publish_reviewed)
     if args.action == "preview-merges":
         return preview_merges(root, cfg, args.numbers, args.after)
+    if args.action in ("start", "resume-task") and cfg.get("default_delivery") == "draft":
+        preview_or_stack = args.action == "start" and (args.plan or args.estimate or args.stacked)
+        if not (preview_or_stack or args.local or args.ready):
+            args.draft = True
     runner = Run(root, cfg)
     if args.action == "doctor":
         return {**doctor(root, cfg), "provider": cfg["provider"],
@@ -176,10 +208,16 @@ def execute(args):
         if args.resume:
             require(re.fullmatch("[0-9a-f]{32}", args.resume), "Invalid run ID")
             runner.load(args.resume)
-        return runner.prepare_batch(items, plan=args.plan, updating=bool(args.resume),
+        require(not args.estimate or not args.resume, "Estimate a new selected batch")
+        allowance = preview_allowance(args.allowance_json, args.estimate)
+        return runner.prepare_batch(items, plan=args.plan or args.estimate, estimate=args.estimate,
+                                    allowance=allowance,
+                                    approved=args.approve_estimate, updating=bool(args.resume),
                                     accept_active=args.accept_active_changes)
     require(re.fullmatch("[0-9a-f]{32}", args.run), "Invalid run ID")
     runner.load(args.run)
+    if args.action == "record-usage":
+        return runner.record_usage(args.ticket, json.load(sys.stdin))
     if args.action == "context":
         return runner.context(temporary=args.temporary, discard=args.discard)
     if args.action == "status":

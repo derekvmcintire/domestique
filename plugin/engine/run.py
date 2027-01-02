@@ -4,9 +4,9 @@ import re
 import subprocess
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
-from . import batch, stack, supporting
+from . import batch, stack, supporting, usage
 from . import workspace as ws
 from .github import GitHub
 from .jira import Jira
@@ -54,6 +54,40 @@ class Run:
             return self.provider.snapshot(keys)
         return self.provider.snapshot()
 
+    def estimate(self, tickets):
+        profiles = {ticket.key: usage.profile(ticket, self.cfg) for ticket in tickets}
+        role = self.root / ".codex" / "agents" / (IMPLEMENTATION_AGENT + ".toml")
+        worker = {}
+        if role.is_file() and role.resolve() == role:
+            # Read only literal top-level settings supported by the project role template.
+            try:
+                header = role.read_text(encoding="utf-8").split("developer_instructions", 1)[0].split("[", 1)[0]
+            except (OSError, UnicodeError):
+                header = ""
+            for field in ("model", "model_reasoning_effort"):
+                match = re.search(rf'^\s*{field}\s*=\s*"([^"\n]+)"\s*$', header, re.MULTILINE)
+                if match and usage.label(match[1]):
+                    worker[field] = match[1]
+        for profile in profiles.values():
+            profile["configured_worker"] = worker
+        return usage.estimate(profiles, usage.history(self.store), self.cfg.get("usage", {}))
+
+    def preview(self, tickets, options):
+        forecast = self.estimate(tickets)
+        threshold = self.cfg.get("usage", {}).get("approval_tokens")
+        bounds = forecast["token_range"]
+        forecast["account_allowance"] = options.get("account_allowance")
+        forecast["approval_required"] = bool(threshold and bounds and bounds[1] > threshold
+                                             and not options.get("approve_estimate"))
+        return forecast
+
+    def record_usage(self, key, observation):
+        with self.locked_current() as (task, _):
+            require(task["key"] == key, "Observation belongs to a different ticket")
+            usage.record(task, observation)
+            self.save()
+        return {"recorded": True, "ticket": key}
+
     def begin(self, options, task_text=None, *, task_key=None, reference=None):
         require(not options["draft"] or self.cfg["allow_drafts"],
                 "Drafts disabled in this project's config")
@@ -71,16 +105,23 @@ class Run:
         if options.get("stacked"):
             require(self.cfg["provider"] != "none" and task_text is None and not task_key,
                     "Stacked work requires a ticket queue")
-            entries = stack.plan(self.snapshot(options["ids"]), options, ws.branches(self.root), self.cfg["base"])
+            tickets = self.snapshot(options["ids"])
+            entries = stack.plan(tickets, options, ws.branches(self.root), self.cfg["base"])
             if options["plan"]:
-                return {"stack": entries}
+                result: dict = {"stack": entries}
+                if options.get("estimate"):
+                    result["estimate"] = self.preview([tickets[e["key"]] for e in entries if not e["blocked"]], options)
+                return result
             require(options["draft"] and not any(entry["blocked"] for entry in entries),
                     "Stack is blocked. Inspect the ordered --stacked --plan preview")
             self.data["stack"] = entries
         if task_text is not None:
             if options["plan"]:
                 git(self.root, "rev-parse", "--verify", "refs/heads/" + self.cfg["base"])
-                return {"direct": True, "base": self.cfg["base"], "documents": self.cfg["documents"]}
+                preview = {"direct": True, "base": self.cfg["base"], "documents": self.cfg["documents"]}
+                if options.get("estimate"):
+                    preview["estimate"] = self.preview([Ticket("direct", "Direct task", details=task_text)], options)
+                return preview
             task_key = "DIRECT-T" + self.data["id"].upper()
         if task_key:
             self.data["task_key"] = task_key
@@ -98,10 +139,11 @@ class Run:
         require(self.data.get("batch"), "Run is not a selected batch")
         return batch.SelectedBatch(self.store / "batches" / (self.data["id"] + ".json"), self.data)
 
-    def prepare_batch(self, items, *, plan, updating, accept_active):
+    def prepare_batch(self, items, *, plan, updating, accept_active, estimate=False, approved=False, allowance=None):
         if not updating:
             options = {"ids": [], "draft": False, "plan": False, "revise": False,
                        "resume": False, "limit": None}
+            options.update(estimate=estimate, approve_estimate=approved, account_allowance=allowance)
             self.data = {"config": self.cfg, "options": options, "attempted": [], "outcomes": [],
                          "active": None, "id": uuid.uuid4().hex, "batch": True}
         if updating and not plan and self.data["active"]:
@@ -126,6 +168,13 @@ class Run:
                     "unresolved": sorted(tickets.keys() - reviewed.keys()),
                     "run": self.data["id"] if updating else None,
                     "next": choices["eligible"][0] if choices["eligible"] and not active else None}
+        if not updating and (self.data["options"].get("estimate") or self.cfg.get("usage")):
+            for key in choices["eligible"]:
+                tickets[key].title = reviewed[key]["title"]
+                tickets[key].details = reviewed[key]["instructions"]
+            forecast = self.preview([tickets[key] for key in choices["eligible"]], self.data["options"])
+            if plan or forecast["approval_required"]:
+                return {**overview, "estimate": forecast}
         if plan:
             return overview
         require(not active_changed or accept_active, "Review and accept the changed active item first")
@@ -181,10 +230,9 @@ class Run:
         opts = data["options"]
         require(not data["active"], "Finish or skip the current ticket first")
         direct = data.get("task_key")
-        if direct and data["attempted"]:
-            return {"complete": True, "outcomes": data["outcomes"]}
-        if data.get("stack") and len(data["outcomes"]) == len(data["stack"]):
-            return {"complete": True, "outcomes": data["outcomes"]}
+        if (direct and data["attempted"]) or (data.get("stack") and len(data["outcomes"]) == len(data["stack"])):
+            return {"complete": True, "outcomes": data["outcomes"],
+                    "scorecard": self.scorecard.summarize(data, {}, {})}
         ordinary_queue = not (direct or data.get("batch"))
         publishing = opts["draft"] or opts.get("ready", False)
         remote_base = publishing or (ordinary_queue and self.cfg["provider"] == "github")
@@ -200,6 +248,7 @@ class Run:
             entry = data["stack"][index]
         if direct:
             ticket = Ticket(direct, "Direct task")
+            candidates = [replace(ticket, details=task_text or self.task_record()["instructions"])]
         else:
             tickets = self.snapshot(opts["ids"])
             project_queue = "github_project" in self.cfg or self.cfg["provider"] == "jira"
@@ -213,7 +262,14 @@ class Run:
             choices = select(tickets, selection, ws.branches(self.root), data["attempted"], outside)
             if entry:
                 require(choices["eligible"], f"Stack stopped before {entry['key']}: {choices['skipped']}")
+            candidates = [tickets[key] for key in choices["eligible"]]
+            if data.get("batch"):
+                entries = self.selected_batch().entries()
+                candidates = [replace(t, title=entries[t.key]["title"], details=entries[t.key]["instructions"])
+                              for t in candidates]
             if opts["plan"]:
+                if opts.get("estimate"):
+                    choices["estimate"] = self.preview(candidates, opts)
                 return choices
             if not choices["eligible"]:
                 self.save()
@@ -221,10 +277,17 @@ class Run:
                 return {"complete": True, "outcomes": data["outcomes"], **choices,
                         "scorecard": self.scorecard.summarize(data, tickets, pull_states)}
             ticket = tickets[choices["eligible"][0]]
+        forecast = self.preview(candidates, opts)
+        if not data["attempted"] and forecast["approval_required"]:
+            return {"estimate": forecast, "approval_required": True}
         with ws.ticket_lock(self.store, ticket.branch):
-            return self._claim(ticket, remote_base, publishing, entry, parent_sha, task_text, reference)
+            claimed = self._claim(ticket, remote_base, publishing, entry, parent_sha, task_text, reference,
+                                  forecast["items"][ticket.key])
+        if self.cfg.get("usage", {}).get("automatic_preview"):
+            claimed["estimate"] = forecast
+        return claimed
 
-    def _claim(self, ticket, remote_base, publishing, entry, parent_sha, task_text, reference):
+    def _claim(self, ticket, remote_base, publishing, entry, parent_sha, task_text, reference, prediction):
         data = self.data
         opts = data["options"]
         direct = data.get("task_key")
@@ -265,6 +328,10 @@ class Run:
             save(self.instructions_path(), instructions)
         if opts["resume"] and prior and prior.get("delegated"):
             task["delegated"] = True
+        task["usage_prediction"] = prior.get("usage_prediction", prediction) if prior and not opts["revise"] else prediction
+        if prior and prior.get("usage_observations"):
+            task["usage_observations"] = prior["usage_observations"]
+            task["usage_start_index"] = len(task["usage_observations"])
         task["run"] = data["id"]
         initial_run = prior.get("metrics_run", prior.get("run")) if opts["resume"] and prior else None
         task["metrics_run"] = initial_run or data["id"]
@@ -385,6 +452,8 @@ class Run:
             source = self.selected_batch() if self.data.get("batch") else None
             revision = source.revision(task["key"]) if source else None
             task.pop("need", None)
+            if task.get("usage_observations"):
+                task["usage_start_index"] = len(task["usage_observations"])
             task.update(phase="working", verification_attempt=attempt)
             ws.clear_verification(task)
             self.save()
@@ -429,6 +498,7 @@ class Run:
         self.data["active"] = None
         self.save()
         self.scorecard.record(task, task["phase"])
+        self.scorecard.save_usage_result(task)
         return task
 
     def finish(self, evidence, draft, partial, *, ready=False, review_notes=None):

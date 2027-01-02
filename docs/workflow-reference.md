@@ -199,7 +199,7 @@ Run the engine from the original checkout. In these examples, `DM` is the absolu
 | `python3 "$DM" next "$RUN"` | Advance to the next eligible ticket in the run. |
 
 - Checks run as the current user and time out after 15 minutes each. Use trusted projects and review the commands. The agent records deferred evidence with `--partial`.
-- The agent requests the same PR mode (`--draft` or `--ready`) at both start (or resume) and finish. It reviews the diff and supplies sanitized evidence for the PR. The repository's review and merge settings govern the published PR.
+- The agent passes the recorded PR mode (`--draft` or `--ready`) at finish. Ordinary starts and resumes use the project’s optional `default_delivery` setting when the user omits a mode. Use `--local` for a local override. Selected batches use local delivery and ordered stack publication requires `--stacked --draft`. It reviews the diff and supplies sanitized evidence for the PR. The repository's review and merge settings govern the published PR.
 - If publication was interrupted, check the remote branch and PR before retrying. Run records and worktrees live under `domestique/runs` and `domestique/trees` in the common Git directory. A verified PR can release a newly created, clean worktree. Ignored files prevent cleanup. Preserve local edits before removing a worktree manually.
 
 ## Workflow doctor advisories
