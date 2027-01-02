@@ -15,8 +15,8 @@ from urllib.error import HTTPError
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugin"
 sys.path.insert(0, str(PLUGIN))
-from domestique import options, parser
-from engine import batch, workspace
+from domestique import execute, options, parser
+from engine import batch, usage, workspace
 from engine.github import GitHub, update_body
 from engine.jira import Jira, JiraError
 from engine.project import configure, discover, doctor, git, read_config, validate
@@ -437,6 +437,43 @@ class Repo(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(self.root, {**self.cfg, **override})
 
+    def test_default_draft_configuration_and_overrides(self):
+        for setting in ("draft", "ready", True, None):
+            with self.subTest(setting=setting), self.assertRaisesRegex(ValueError, "default_delivery"):
+                validate(self.root, {**self.cfg, "default_delivery": setting})
+        git(self.root, "remote", "add", "origin", "https://github.com/demo/example.git")
+        git(self.root, "update-ref", "refs/remotes/origin/main", "main")
+        cfg = {**self.cfg, "repository": "demo/example", "allow_drafts": True,
+               "allow_ready_prs": True, "default_delivery": "draft"}
+        self.proposal.write_text(json.dumps(cfg))
+        configure(self.root, self.proposal, True)
+
+        def invoke(*args):
+            return execute(parser().parse_args(args))
+
+        with patch("domestique.Path.cwd", return_value=self.root), patch.object(GitHub, "check_repository"), \
+                patch("engine.run.git", wraps=git) as run_git:
+            self.assertIn("eligible", invoke("start", "--plan"))
+            self.assertIn("estimate", invoke("start", "--estimate"))
+            self.assertFalse(self.run.store.exists())
+            local = invoke("start", "XX-01", "--local")
+            self.assertFalse(local["draft"])
+            self.assertFalse(local["ready"])
+            run_git.assert_not_called()
+            # Use the prepared tracking ref in place of an external fetch.
+            run_git.side_effect = lambda root, *args: "" if args[0] == "fetch" else git(root, *args)
+            default = invoke("start", "XX-04")
+            self.assertTrue(default["draft"])
+            self.assertFalse(default["ready"])
+            self.assertTrue(invoke("context", default["run"])["draft"])
+            with self.assertRaisesRegex(ValueError, "Delivery mode differs"):
+                runner = Run(self.root, read_config(self.root))
+                runner.load(default["run"])
+                runner.finish("Reviewed", False, False)
+            ready = invoke("start", "XX-01", "--resume", "--ready")
+            self.assertFalse(ready["draft"])
+            self.assertTrue(ready["ready"])
+
     def test_github_setup_and_rerun_ignore_legacy_filters(self):
         git(self.root, "remote", "add", "origin", "https://github.com/demo/example.git")
         (self.root / ".workflow/config.json").unlink()
@@ -697,6 +734,99 @@ class Repo(unittest.TestCase):
                     self.assertEqual(results, previous_results)
                 previous_results = results
 
+    def test_usage_boundaries_replay_and_resume(self):
+        receipt = {"host": "codex", "source": "thread-a", "checkpoint": "finish", "scope": "ticket",
+                   "coverage": "inclusive", "model": "demo", "effort": "medium",
+                   "tokens": {"input": 110, "cached_input": 15, "output": 20},
+                   "baseline": {"input": 10, "cached_input": 5, "output": 10}}
+        self.run.begin(opts("XX-01"))
+        self.run.check()
+        self.run.record_usage("XX-01", receipt)
+        with self.assertRaises(ValueError):
+            self.run.record_usage("XX-04", receipt)
+        resumed = Run(self.root, self.cfg)
+        resumed.begin(opts("XX-01", "--resume"))
+        resumed.check()
+        resumed.record_usage("XX-01", receipt)
+        self.assertEqual(usage.actual(resumed.data["active"]), {})
+        final = {**receipt, "checkpoint": "after-resume", "tokens": {**receipt["tokens"], "output": 30}}
+        for reading in (final, final, {**final, "coverage": "worker", "source": "child"},
+                        {**final, "scope": "session", "baseline": None}):
+            if reading["scope"] == "session":
+                reading.pop("baseline")
+            resumed.record_usage("XX-01", reading)
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            resumed.record_usage("XX-01", {**final, "model": "other"})
+        with self.assertRaises(ValueError):
+            resumed.record_usage("XX-01", {**final, "prompt": "private"})
+        with self.assertRaisesRegex(ValueError, "reset"):
+            resumed.record_usage("XX-01", {**final, "baseline": {**final["tokens"], "input": 999}})
+        allowance = {"host": "claude", "source": "weekly", "checkpoint": "a", "scope": "account",
+                     "window_minutes": 10080, "observed_at": 1, "reset_at": 20, "remaining_percent": 32}
+        resumed.record_usage("XX-01", allowance)
+        resumed.finish("Synthetic acceptance", False, False)
+        card = resumed.pick()["scorecard"]["usage"]
+        self.assertEqual(card["batch_tokens"], 120)
+        self.assertEqual(card["account_allowance"], [allowance])
+        self.assertEqual(len(card["tickets"]["XX-01"]["observations"]), 4)
+        samples = usage.history(resumed.store)
+        self.assertEqual([r["total"] for r in samples], [120])
+        options = opts("--estimate", "--allowance-json", json.dumps(allowance))
+        self.assertIsNone(options["account_allowance"])
+        with patch("domestique.time.time", return_value=10):
+            self.assertEqual(opts("--estimate", "--allowance-json", json.dumps(allowance))["account_allowance"], allowance)
+
+    def test_batch_usage_and_session_only_measurements(self):
+        self.assertFalse(self.run.store.exists())
+        entries = [{"title": "Docs", "instructions": "private text", "after": []}]
+        plan = self.run.prepare_batch(entries, plan=True, updating=False, accept_active=False, estimate=True)
+        self.assertEqual(plan["estimate"]["items"]["ITEM-1"]["profile"]["kind"], "documentation")
+        self.assertNotIn("private text", json.dumps(plan))
+        self.assertFalse(self.run.store.exists())
+        reading = {"host": "claude", "source": "session", "checkpoint": "last",
+                   "scope": "session", "coverage": "inclusive", "tokens": {"total": 900}}
+        first = {"key": "A", "usage_observations": [reading]}
+        last = {"key": "B"}
+        self.assertIsNone(usage.summary([first, last])["batch_tokens"])
+        usage.record(last, {**reading, "scope": "batch", "baseline": {"total": 400}})
+        self.assertEqual(usage.summary([first, last])["batch_tokens"], 500)
+        self.assertIsNone(usage.summary([last, first])["batch_tokens"])
+        self.assertIsNone(usage.summary([first, last])["tickets"]["B"]["ticket_tokens"])
+
+    def test_usage_estimate_preview_config_and_calibration(self):
+        cfg = {**self.cfg, "usage": {"automatic_preview": True, "planned_model": "alpha",
+                                     "reasoning_effort": "high", "eligible_models": ["beta"],
+                                     "approval_tokens": 250}}
+        runner = Run(self.root, validate(self.root, cfg))
+        initial = runner.begin(opts("--until-blocked", "--estimate"))["estimate"]
+        self.assertFalse(runner.store.exists())
+        self.assertEqual(list(initial["items"]), ["XX-01", "XX-04"])
+        self.assertIsNone(initial["token_range"])
+        profile = initial["items"]["XX-01"]["profile"]
+        for i, (model, tokens) in enumerate([("alpha", 90), ("alpha", 100), ("alpha", 150),
+                                               ("beta", 18), ("beta", 20), ("beta", 23)]):
+            path = runner.store / "metrics" / str(i) / "usage" / "result.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"profile": profile, "accepted": True, "model": model,
+                                        "effort": "high", "host": "claude", "total": tokens}))
+        overview = runner.begin(opts("--until-blocked"))["estimate"]
+        self.assertTrue(overview["approval_required"])
+        self.assertEqual(overview["token_range"], [180, 300])
+        self.assertEqual(overview["items"]["XX-01"]["recommended_model"], "beta")
+        self.assertEqual(branches(self.root), {"main"})
+        started = runner.begin(opts("--until-blocked", "--approve-estimate"))
+        self.assertFalse(started["estimate"]["approval_required"])
+        runner.check()
+        runner.record_usage("XX-01", {"scope": "ticket", "coverage": "inclusive", "host": "claude",
+                                      "checkpoint": "done", "source": "thread", "tokens": {"total": 111},
+                                      "model": "alpha", "effort": "high"})
+        runner.finish("Synthetic acceptance", False, False)
+        runner.pick()
+        runner.conclude("Synthetic deferral")
+        actuals = runner.pick()["scorecard"]["usage"]
+        self.assertTrue(actuals["tickets"]["XX-01"]["within_estimate"])
+        self.assertIsNone(actuals["batch_tokens"])
+
     def test_plan(self):
         self.assertEqual(self.run.begin(opts("--plan"))["eligible"], ["XX-01"])
         self.assertFalse(self.run.store.exists())
@@ -723,7 +853,10 @@ class Repo(unittest.TestCase):
         card = completed["scorecard"]
         self.assertTrue(completed["complete"])
         self.assertEqual(completed["skipped"]["XX-02"], "needs XX-01")
+        missing = {"observations": [], "ticket_tokens": None, "estimated_tokens": None, "within_estimate": None}
         self.assertEqual(card, {
+            "usage": {"unit": "tokens", "tickets": {"XX-01": missing, "XX-04": missing},
+                      "batch_tokens": None, "account_allowance": []},
             "started": 2, "delivered_local": 1, "drafts_published": 0, "ready_prs_published": 0,
             "ready_pr_states": {}, "skipped": 1, "pending": 1,
             "items_with_metrics": 2, "first_verification": {"passed": 1, "checked": 2},

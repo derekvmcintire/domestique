@@ -117,7 +117,9 @@ def validate(root, cfg):
     require(isinstance(cfg, dict), "Configuration must be an object")
     fields = {"schema", "provider", "repository", "base", "backlog", "documents",
               "manual_labels", "blocked_labels", "checks", "allow_drafts"}
-    actual = set(cfg) - {"github_project", "jira", "allow_ready_prs"}
+    from .usage import settings
+    settings(cfg.get("usage", {}))
+    actual = set(cfg) - {"github_project", "jira", "allow_ready_prs", "usage", "default_delivery"}
     require(actual == fields, f"Missing or unknown keys: {sorted(fields ^ actual)}")
     require(type(cfg["schema"]) is int and cfg["schema"] == 1, "Unsupported config schema")
     require(cfg["provider"] in ("github", "markdown", "none", "jira"),
@@ -129,6 +131,9 @@ def validate(root, cfg):
         require(not cfg["backlog"], "Jira requires an empty Markdown backlog path")
     require(type(cfg["allow_drafts"]) is bool, "allow_drafts must be boolean")
     require(type(cfg.get("allow_ready_prs", False)) is bool, "allow_ready_prs must be boolean")
+    delivery = cfg.get("default_delivery", "local")
+    require(delivery in ("local", "draft"), "default_delivery must be local or draft")
+    require(delivery != "draft" or cfg["allow_drafts"], "Draft default_delivery requires allow_drafts")
     for key in ("repository", "base", "backlog"):
         require(isinstance(cfg[key], str), f"{key} must be a string")
     if "github_project" in cfg:

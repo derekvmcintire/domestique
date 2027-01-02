@@ -6,6 +6,7 @@ from statistics import median
 from time import time_ns
 from uuid import uuid4
 
+from . import usage
 from .project import save
 
 NANOSECONDS = 1_000_000_000
@@ -82,6 +83,22 @@ class Scorecard:
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, OverflowError):
             return None
 
+    def save_usage_result(self, task):
+        reading = usage.actual(task)
+        path = self.item_directory(task) / "usage" / "result.json"
+        try:
+            if path.resolve() != path:
+                return
+            if not reading or "usage_prediction" not in task:
+                path.unlink(missing_ok=True)
+                return
+            save(path, {"profile": task["usage_prediction"]["profile"],
+                        "host": reading["host"], "model": reading.get("model"), "effort": reading.get("effort"),
+                        "total": reading["tokens"].get("total"),
+                        "accepted": task["phase"] in ("local", "published") and not task.get("partial")})
+        except (OSError, RuntimeError, ValueError):
+            return
+
     def summarize(self, run, tickets, pull_states):
         attempted = set(run["attempted"])
         outcomes = {task["key"]: task for task in run["outcomes"]}
@@ -96,6 +113,7 @@ class Scorecard:
         elapsed = [item["elapsed"] for item in measured if item["elapsed"] is not None]
         waits_complete = available and all(item["waited"] is not None for item in measured)
         return {
+            "usage": usage.summary(outcomes.values()),
             "started": len(attempted), "delivered_local": delivery["local"],
             "drafts_published": len(draft_states), "ready_prs_published": len(ready_states),
             "ready_pr_states": ready_states, "skipped": delivery["skipped"],

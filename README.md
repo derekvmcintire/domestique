@@ -19,7 +19,7 @@ Domestique automates your development workflow. Set up the plugin once per proje
 - **One feature spans three tickets?** `$start-work #87 #88 #89` works through them in order.
 - **Want to pull from your backlog?** `$start-work` picks the next ticket that’s ready to go.
 
-Changes stay local by default. Add `--draft` to get a draft pull request for each completed ticket.
+Changes stay local by default. For a draft pull request per completed ticket, pass `--draft` or set `"default_delivery": "draft"` in `.workflow/config.json` with `allow_drafts` enabled. Pass `--local` to keep an individual run local.
 
 ## Install
 
@@ -131,7 +131,8 @@ Setup writes `.workflow/config.json` for you. This example uses a local Markdown
 | `documents`                       | Project files the agent should read, such as coding standards.                                                                                  |
 | `manual_labels`, `blocked_labels` | Required lists in schema 1. Use `[]` for each unless filtering Jira tickets. GitHub ignores both lists.                                         |
 | `checks`                          | Commands to run in the ticket worktree, each written as a list of arguments. Review them during setup. A failed check blocks PR delivery.       |
-| `allow_drafts`                    | Permits an explicit `--draft` request. Local work remains the default.                                                                          |
+| `allow_drafts`                    | Permits draft PR delivery.                                                                          |
+| `default_delivery`                | Selects `local` (default) or `draft` for ordinary starts and resumes. Draft delivery requires `allow_drafts`. |
 | `allow_ready_prs`                 | Permits an explicit `--ready` request. Defaults to false when omitted.                                                                          |
 | `schema`                          | Config format version. Use `1`.                                                                                                                 |
 
