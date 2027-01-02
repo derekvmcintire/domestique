@@ -3,15 +3,29 @@
   <br>
   <img src="resources/domestique-wordmark.svg" width="400" alt="domestique">
 </p>
-  <p align="center">An open-source workflow automation toolkit.</p>
+  <p align="center">Save your legs, let domestique turn the headwind into headway.</p>
 
 ----
   
-**Skip the part of the prompt you write every time.**
+**Open-source workflow automation for agentic coding tools.**
 
-> Fix #86. Check how the other forms handle validation. Follow our coding standards, add a regression test, run our checks, and review the diff.
+Before:
+> Fix #86 in a worktree. Follow our coding standards and the validation patterns in the existing forms. Add a regression test, run the project checks, and review the complete diff. Commit the changes and open a draft PR with a summary and test results.
 
-With Domestique, that’s **`$start-work #86`** in Codex or **`/domestique:start-work #86`** in Claude Code.
+With Domestique:
+> `$start-work '#86' --draft`
+
+Before:
+> Work through eligible tickets, using a separate worktree for each. Test and review each change, then open a draft PR with the results. Continue until no more work can proceed, preserving anything that’s blocked.
+
+With Domestique:
+> `$start-work --until-blocked --draft`
+
+Before:
+> Review this run against its acceptance criteria. Inspect the full diff, tests, and boundary cases. Create a local HTML walkthrough with findings, missing evidence, and a recommendation.
+
+With Domestique:
+> `$review-work RUN --report --review`
 
 Domestique automates your development workflow. Set up the plugin once per project. For each task, your agent reads your coding standards and follows patterns it finds in your codebase. It makes the change in its own Git worktree, runs your checks, and reviews the diff while you keep coding.
 
