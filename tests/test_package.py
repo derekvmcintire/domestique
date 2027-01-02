@@ -26,7 +26,7 @@ class Packaging(unittest.TestCase):
                 self.assertIn('VERSION = "' + meta["version"] + '"',
                               (base / "engine/__init__.py").read_text())
             for name in ("start-work", "setup-workflow", "workflow-doctor", "review-work", "project-brief",
-                         "work-breakdown", "fix-conflicts"):
+                         "work-breakdown", "organize-backlog", "fix-conflicts"):
                 skill = base / "skills" / name / "SKILL.md"
                 self.assertIn(f"name: {name}\n", skill.read_text())
                 self.assertTrue((skill.parent / "../../domestique.py").is_file())
@@ -46,6 +46,21 @@ class Packaging(unittest.TestCase):
             for resource in ("../setup-workflow/references/project-guidance.md", "references/guidance-examples.md"):
                 self.assertIn(f"]({resource})", doctor.read_text())
                 self.assertTrue((doctor.parent / resource).is_file())
+    def test_organize_backlog_resources_ship_in_both_marketplaces(self):
+        root = Path(__file__).resolve().parents[1]
+        for folder in (".claude-plugin", ".agents/plugins"):
+            entry = json.loads((root / folder / "marketplace.json").read_text())["plugins"][0]
+            source = entry["source"]
+            base = root / (source if isinstance(source, str) else source["path"])
+            skill = base / "skills/organize-backlog/SKILL.md"
+            # Installed relative links must remain within the shipped plugin and resolve.
+            resources = re.findall(r"\]\(([^)]+\.md)\)", skill.read_text())
+            self.assertCountEqual(resources, ["references/trackers.md", "references/exercises.md"])
+            for resource in resources:
+                target = (skill.parent / resource).resolve()
+                self.assertIn(base.resolve(), target.parents)
+                self.assertTrue(target.is_file(), resource)
+
     def test_start_work_references_ship_with_the_skill(self):
         skill = Path(__file__).resolve().parents[1] / "plugin/skills/start-work"
         entry = (skill / "SKILL.md").read_text()
