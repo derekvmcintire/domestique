@@ -6,6 +6,14 @@ Invoke `$work-breakdown` in Codex or `/domestique:work-breakdown` in Claude Code
 
 Review the proposed Markdown backlog rows, GitHub issue drafts or self-contained task text before filing or starting work. For a dependent GitHub draft, file its prerequisites first and substitute their assigned issue numbers in `Depends on: #NUMBER` before filing it. Use approved, destination-appropriate requirement references when moving from a private brief to a broader tracker. [Worked breakdown](../plugin/skills/work-breakdown/references/examples.md)
 
+## Organize existing tickets into milestones or epics
+
+Invoke `$organize-backlog` in Codex or `/domestique:organize-backlog` in Claude Code. For example: “Suggest milestone groupings and priorities for open issues without a milestone in this repository.” The skill reads all available pages, considers existing groups, and proposes a destination or explicit deferral for each ungrouped ticket. It preserves tickets already grouped unless moving them is requested.
+
+To apply, ask it to create the proposed milestones/epics, assign tickets, and reorder the backlog. An explicit request authorizes those operations without a repeated approval exchange. Available tracker tools determine which writes are possible; Domestique's Jira queue adapter remains read-only. [Tracker details](../plugin/skills/organize-backlog/references/trackers.md)
+
+Group priority and visual board order do not automatically change execution order. GitHub Projects selection uses Priority options and issue-number ties; Jira uses configured `jira.order`. The skill explains any difference and records a recommended ticket sequence when exact tracker ordering is unavailable. Use work-breakdown instead when generating new tickets from a reviewed brief.
+
 ## Queue rules
 
 Domestique checks tickets in the order below and picks the first eligible one. To see the current order and why tickets were skipped, run `$start-work --plan --until-blocked` in Codex or `/domestique:start-work --plan --until-blocked` in Claude Code. The preview reflects current dependencies. Domestique checks the queue again before picking the next ticket in a run.

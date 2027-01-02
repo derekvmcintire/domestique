@@ -90,6 +90,7 @@ Use these requests in Codex. In Claude Code, use the corresponding `/domestique:
 | `$start-work --task`                  | Paste a task on the following lines or in your next message. Works with or without a backlog.                                 |
 | `$project-brief`                      | Turn a project idea or feature notes into a Markdown brief. Use `/domestique:project-brief` in Claude Code.                   |
 | `$work-breakdown`                     | Turn a reviewed brief and any existing backlog into a proposed ticket queue. Use `/domestique:work-breakdown` in Claude Code. |
+| `$organize-backlog`                   | Suggest milestones/epics and priorities for ungrouped open tickets; apply when requested. Use `/domestique:organize-backlog` in Claude Code. |
 | `$start-work --plan --until-blocked`  | Preview the queue and see why tickets are excluded before creating any worktrees.                                             |
 | `$start-work`                         | Implement the next eligible ticket locally.                                                                                   |
 | `$start-work APP-01 APP-04`           | Check the named tickets in order.                                                                                             |
